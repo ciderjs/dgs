@@ -1,61 +1,44 @@
 {
   "name": "@ciderjs/dgs",
-  "version": "0.1.2",
-  "description": "definitely type support for local development with Google Apps Script library",
-  "main": "dist/cli/index.mjs",
-  "types": "dist/cli/index.d.ts",
-  "files": [
-    "dist"
-  ],
+  "version": "0.2.0",
+  "description": "Agent Skill and verified TypeScript global namespace definitions (.d.ts) for Google Apps Script libraries",
   "type": "module",
-  "exports": {
-    ".": {
-      "types": "./dist/cli/index.d.ts",
-      "import": "./dist/cli/index.mjs",
-      "require": "./dist/cli/index.cjs"
-    }
-  },
+  "files": [
+    "skills"
+  ],
   "scripts": {
-    "build": "unbuild",
-    "dgs": "jiti ./src/cli/bin",
-    "lint": "biome lint --write src tests playgrounds",
-    "format": "biome format --write src tests playgrounds",
-    "fix": "biome check --write src tests playgrounds",
+    "lint": "biome check skills tests && npm run lint:md",
+    "lint:md": "markdownlint-cli2 \"**/*.md\"",
+    "fix": "biome check --write skills tests && markdownlint-cli2 --fix \"**/*.md\"",
+    "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "prepare": "pnpm run fix && pnpm run test && pnpm run build"
-  },
-  "bin": {
-    "dgs": "dist/cli/bin.mjs"
+    "verify": "pnpm dlx --yes skills add . --list --no-telemetry",
+    "check": "pnpm run lint && pnpm run typecheck && pnpm run test"
   },
   "keywords": [
     "GoogleAppsScript",
     "TypeScript",
     "library",
-    "clasp"
+    "clasp",
+    "agent-skills",
+    "skills"
   ],
   "repository": {
     "type": "git",
-    "url": "git+ssh://git@github.com:luthpg/dgs.git"
+    "url": "https://github.com/ciderjs/dgs"
   },
   "bugs": {
-    "url": "https://github.com/luthpg/dgs/issues"
+    "url": "https://github.com/ciderjs/dgs/issues"
   },
   "author": "ciderjs/luth",
-  "license": "ISC",
-  "dependencies": {
-    "@google/clasp": "^2.4.2",
-    "@inquirer/prompts": "^7.0.0",
-    "@types/google-apps-script": "^1.0.84",
-    "commander": "^12.1.0",
-    "typescript": "^5.6.3"
-  },
+  "license": "MIT",
   "devDependencies": {
-    "@biomejs/biome": "^1.9.3",
-    "@definitelytyped/dtslint": "^0.2.23",
-    "@types/node": "^22.7.6",
-    "jiti": "^2.3.3",
-    "unbuild": "^2.0.0",
-    "vitest": "^2.1.3"
+    "@biomejs/biome": "^2.6.11",
+    "@types/google-apps-script": "^2.0.19",
+    "@types/node": "^26.6.12",
+    "markdownlint-cli2": "^0.25.0",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
   },
   "packageManager": "pnpm@8.15.4+sha1.c85a4305534f76d461407b59277b954bac97b5c4"
 }

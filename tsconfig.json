@@ -1,13 +1,15 @@
 {
   "compilerOptions": {
-    "target": "es2016",
+    "target": "ES2022",
+    "lib": ["ES2022"],
     "module": "ESNext",
-    "types": ["@types/node", "@types/google-apps-script", "vitest/globals"],
-    "moduleResolution": "node",
+    "moduleResolution": "bundler",
+    "types": ["node", "google-apps-script", "vitest/globals"],
     "resolveJsonModule": true,
-    "esModuleInterop": true,
     "forceConsistentCasingInFileNames": true,
     "strict": true,
-    "skipLibCheck": true
-  }
+    "skipLibCheck": true,
+    "noEmit": true
+  },
+  "include": ["tests/**/*.ts", "vitest.config.ts"]
 }

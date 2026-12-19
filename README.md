@@ -1,69 +1,44 @@
-# Definitely-typed Library for GoogleAppsScript
+# dgs — Agent Skill for Google Apps Script Library Types
 
-## Usage
+**dgs** is an Agent Skill that manages external Google Apps Script (GAS) libraries in `appsscript.json` and generates/wires global namespace `.d.ts` files for local TypeScript (`clasp`) projects.
 
-### Install
+## Why an Agent Skill?
 
-```bash
-npm install dgs --save-dev
-```
+- **Covers both popular GAS-native libraries and private libraries**: Ships with verified `.d.ts` files for high-demand GAS libraries (such as `OAuth2` and `Parser`), and guides your AI coding agent to generate accurate `.d.ts` files for any public or private `scriptId` library.
+- **Zero triple-slash directives**: Separates library definitions (`GoogleAppsScript.Libraries.<Name>`) from `userSymbol` global bindings (`globals.d.ts`), synced directly from `appsscript.json` and loaded via `tsconfig.json`.
+- **Bundler-aware**: Reminds you to bundle npm packages (`dayjs`, `lodash`, etc.) when using Vite/Rolldown/esbuild, focusing GAS libraries on GAS-native (`OAuth2`, `FirestoreApp`, `cheeriogs`, `ImgApp`, `BetterLog`) and internal shared libraries.
 
-### Use Library `.d.ts` file in TypeScript files
+## Installation
 
-Add library types into global of your local ts files
-
-for server-side script:
-
-```ts: clasp-file.ts
-/// <reference types="dgs/dist/types/dayjs" />
-dayjs.dayjs('2024-01-01 12:23:34').add(1, 'D').format('YYYY/MM/DD HH:mm'); // '2024/01/02 12:23'
-```
-
-### Use cli tool what setup library in your `appsscript.json`
-
-You can install Apps Script libraries into your project via this cli tool.
-
-* This tool use `@google/clasp`, so you must setup clasp before use this.
+Install directly into your AI coding agent (Claude Code, Cursor, Antigravity, Codex, etc.) from this repository:
 
 ```bash
-npx dgs install
+# Example using skills CLI
+npx skills add ciderjs/dgs
 ```
 
-## Roadmap
+Or copy this directory into your agent's skills folder (e.g., `.agents/skills/dgs/` or `~/.gemini/antigravity/skills/dgs/`).
 
-- OAuth2
-  - `1B7FSrk5Zi6L1rSxxTDgDEUsPzlukDsi4KGuTMorsTQHhGBzBkMun4iDF`
-- ImgApp
-  - `1T03nYHRho6XMWYcaumClcWr6ble65mAT8OLJqRFJ5lukPVogAN2NDl-y`
-- Underscore
-  - `1PcEHcGVC1njZd8SfXtmgQk19djwVd2GrrW1gd7U5hNk033tzi6IUvIAV`
-- SlackApp
-  - `1on93YOYfSmV92R5q59NpKmsyWIQD8qnoLYk-gkQBI92C58SPyA2x1-bq`
-- ChatWorkClient
-  - `1nf253qsOnZ-RcdcFu1Y2v4pGwTuuDxN5EbuvKEZprBWg764tjwA5fLav`
-- spreadsheets-sql
-  - `17p1ghyOkbWOhdE4bdBFhOXL079I-yt5xd0LAi00Zs5N-bUzpQtN7iT1a`
-- Parser: done
-  - `1Mc8BthYthXx6CoIz90-JiSzSafVnT6U3t0z_W3hLTAX5ek4w0G_EIrNw`
-- dayjs: done
-  - `1ShsRhHc8tgPy5wGOzUvgEhOedJUQD53m-gd8lG2MOgs-dXC_aCZn9lFB`
+## Usage Examples
 
-## File Template
+Ask your AI agent in a `clasp` + TypeScript project:
 
-```ts
-/// <reference types="@types/google-apps-script" />
+- *"Add the GAS OAuth2 library and set up TypeScript types for it."*
+- *"I added a private GAS library (`scriptId: ...`) to `appsscript.json`. Generate its `.d.ts` and register its global namespace."*
+- *"Sync `types/dgs/globals.d.ts` after renaming `userSymbol` in `appsscript.json`."*
 
-declare namespace GoogleAppsScript {
-  namespace Libraries {
-    namespace LibraryName {
-      const globalValue: string;
-      function method(arg: number[]): void;
-      class Dog {
-        method(arg: string): void;
-      }
-    }
-  }
-}
+## Architecture
 
-declare const LibraryName: typeof GoogleAppsScript.Libraries.LibraryName;
+```text
+types/dgs/
+├── oauth2.d.ts    # Ambient definition under GoogleAppsScript.Libraries.OAuth2
+└── globals.d.ts   # Auto-generated from appsscript.json (declare const <userSymbol>)
 ```
+
+- **No top-level `import`/`export`** in `types/dgs/*.d.ts` so TypeScript treats them as ambient global declarations.
+- **Scoped to server-side GAS `tsconfig`** so browser frontend code never sees GAS-only globals.
+- **Verified with `tsc --noEmit`** on every run.
+
+## License
+
+MIT
