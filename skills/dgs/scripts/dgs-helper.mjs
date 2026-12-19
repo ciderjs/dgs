@@ -78,6 +78,9 @@ function stripJsonc(raw) {
       out += ch;
     }
   }
+  if (inBlockComment) {
+    throw new SyntaxError('Unterminated block comment');
+  }
 
   let cleaned = '';
   inString = false;
@@ -311,7 +314,8 @@ async function cmdUpsertManifest(flags) {
 
   let action;
   if (idx >= 0) {
-    const prev = libs[idx];
+    const prev = { ...libs[idx] };
+    delete prev.developmentMode;
     libs[idx] = {
       ...prev,
       ...entry,
@@ -386,8 +390,9 @@ async function cmdSyncGlobals(flags) {
       definitions.find((d) => d.scriptId && d.scriptId === lib.libraryId) ??
       definitions.find(
         (d) =>
+          !d.scriptId &&
           d.canonicalNamespace.toLowerCase() ===
-          String(lib.userSymbol).toLowerCase(),
+            String(lib.userSymbol).toLowerCase(),
       );
 
     if (match) {

@@ -235,4 +235,115 @@ describe('dgs-helper.mjs', () => {
 
     expect(await fs.readFile(appsscriptPath, 'utf-8')).toBe(initial);
   });
+
+  it('reports parseError for tsconfig with an unterminated block comment', async () => {
+    await fs.writeFile(
+      path.join(tmpDir, 'tsconfig.json'),
+      '{"include": ["src"]} /* unclosed comment',
+    );
+
+    const { stdout } = await execFileAsync(
+      process.execPath,
+      [HELPER_PATH, 'inspect'],
+      { cwd: tmpDir },
+    );
+    const info = JSON.parse(stdout);
+    expect(info.tsconfigs['tsconfig.json']).toEqual({ parseError: true });
+  });
+
+  it('clears developmentMode when upsert-manifest updates without --dev', async () => {
+    const appsscriptPath = path.join(tmpDir, 'appsscript.json');
+    await fs.writeFile(
+      appsscriptPath,
+      JSON.stringify({ timeZone: 'Asia/Tokyo', runtimeVersion: 'V8' }),
+    );
+
+    await execFileAsync(process.execPath, [
+      HELPER_PATH,
+      'upsert-manifest',
+      '--appsscript',
+      appsscriptPath,
+      '--symbol',
+      'OAuth2',
+      '--id',
+      '1B7FSrk5Zi6L1rSxxTDgDEUsPzlukDsi4KGuTMorsTQHhGBzBkMun4iDF',
+      '--version',
+      '42',
+      '--dev',
+    ]);
+
+    await execFileAsync(process.execPath, [
+      HELPER_PATH,
+      'upsert-manifest',
+      '--appsscript',
+      appsscriptPath,
+      '--symbol',
+      'OAuth2',
+      '--id',
+      '1B7FSrk5Zi6L1rSxxTDgDEUsPzlukDsi4KGuTMorsTQHhGBzBkMun4iDF',
+      '--version',
+      '43',
+    ]);
+
+    const updated = JSON.parse(await fs.readFile(appsscriptPath, 'utf-8'));
+    expect(updated.dependencies.libraries).toEqual([
+      {
+        userSymbol: 'OAuth2',
+        version: '43',
+        libraryId: '1B7FSrk5Zi6L1rSxxTDgDEUsPzlukDsi4KGuTMorsTQHhGBzBkMun4iDF',
+      },
+    ]);
+  });
+
+  it('does not override a conflicting libraryId via name fallback in sync-globals', async () => {
+    const appsscriptPath = path.join(tmpDir, 'appsscript.json');
+    const typesDir = path.join(tmpDir, 'types', 'dgs');
+    await fs.mkdir(typesDir, { recursive: true });
+
+    await fs.writeFile(
+      path.join(typesDir, 'oauth2.d.ts'),
+      `declare namespace GoogleAppsScript {
+  namespace Libraries {
+    /** @scriptId 1B7FSrk5Zi6L1rSxxTDgDEUsPzlukDsi4KGuTMorsTQHhGBzBkMun4iDF */
+    namespace OAuth2 {
+      function createService(name: string): unknown;
+    }
+  }
+}
+`,
+    );
+
+    await fs.writeFile(
+      appsscriptPath,
+      JSON.stringify({
+        dependencies: {
+          libraries: [
+            {
+              userSymbol: 'OAuth2',
+              version: '1',
+              libraryId: 'private-conflicting-script-id',
+            },
+          ],
+        },
+      }),
+    );
+
+    const { stdout } = await execFileAsync(process.execPath, [
+      HELPER_PATH,
+      'sync-globals',
+      '--appsscript',
+      appsscriptPath,
+      '--types-dir',
+      typesDir,
+    ]);
+    const result = JSON.parse(stdout);
+
+    expect(result.bindings).toEqual([]);
+    expect(result.unmatched).toEqual([
+      {
+        userSymbol: 'OAuth2',
+        libraryId: 'private-conflicting-script-id',
+      },
+    ]);
+  });
 });
