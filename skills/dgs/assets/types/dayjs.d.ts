@@ -1,24 +1,22 @@
-/// <reference types="@types/google-apps-script" />
-
 declare namespace GoogleAppsScript {
   namespace Libraries {
     /**
-     * For GoogleAppsScript Library `DayJS`
-     * default locale is set `ja`
-     * @scriptId `1ShsRhHc8tgPy5wGOzUvgEhOedJUQD53m-gd8lG2MOgs-dXC_aCZn9lFB`
-     * @version based on [cdn dayjs@1.9.3](https://cdnjs.cloudflare.com/ajax/libs/dayjs/1.9.3/dayjs.min.js)
+     * Google Apps Script Library `DayJS`
+     * Default locale is set to `ja`.
+     * @scriptId 1ShsRhHc8tgPy5wGOzUvgEhOedJUQD53m-gd8lG2MOgs-dXC_aCZn9lFB
+     * @version based on dayjs@1.9.3
      */
     namespace dayjs {
       namespace dayjs {
-        export type ConfigType = string | number | Date | Dayjs;
+        type ConfigType = string | number | Date | Dayjs | null | undefined;
 
-        export type OptionType =
+        type OptionType =
           | { locale?: string; format?: string; utc?: boolean }
           | string
           | string[];
 
-        type UnitTypeShort = 'd' | 'M' | 'y' | 'h' | 'm' | 's' | 'ms';
-        export type UnitType =
+        type UnitTypeShort = 'd' | 'D' | 'M' | 'y' | 'h' | 'm' | 's' | 'ms';
+        type UnitType =
           | 'millisecond'
           | 'second'
           | 'minute'
@@ -29,10 +27,10 @@ declare namespace GoogleAppsScript {
           | 'date'
           | UnitTypeShort;
 
-        export type OpUnitType = UnitType | 'week' | 'w';
-        export type QUnitType = UnitType | 'quarter' | 'Q';
+        type OpUnitType = UnitType | 'week' | 'w';
+        type QUnitType = UnitType | 'quarter' | 'Q';
 
-        export interface ILocale {
+        interface ILocale {
           name: string;
           weekdays?: string[];
           months?: string[];
@@ -66,8 +64,7 @@ declare namespace GoogleAppsScript {
           }>;
         }
 
-        class Dayjs {
-          constructor(config?: ConfigType);
+        interface Dayjs {
           clone(): Dayjs;
           isValid(): boolean;
           year(): number;
@@ -113,33 +110,33 @@ declare namespace GoogleAppsScript {
           locale(preset: string | ILocale, object?: Partial<ILocale>): Dayjs;
         }
 
-        export type PluginFunc<T = unknown> = (
+        interface DayjsConstructor {
+          new (config?: ConfigType): Dayjs;
+          prototype: Dayjs;
+        }
+
+        type PluginFunc<T = unknown> = (
           option: T,
-          c: typeof Dayjs,
+          c: DayjsConstructor,
           d: typeof dayjs,
         ) => void;
 
-        export function extend<T = unknown>(
-          plugin: PluginFunc<T>,
-          option?: T,
-        ): Dayjs;
+        function extend<T = unknown>(plugin: PluginFunc<T>, option?: T): Dayjs;
 
-        export function locale(
+        function locale(
           preset?: string | ILocale,
           object?: Partial<ILocale>,
           isLocal?: boolean,
         ): string;
 
-        export function isDayjs<T>(d: T): d is Dayjs;
+        function isDayjs(d: unknown): d is Dayjs;
 
-        export function unix(t: number): Dayjs;
+        function unix(t: number): Dayjs;
 
-        const Ls: { [key: string]: ILocale };
+        const Ls: Record<string, ILocale>;
       }
 
-      function dayjs(): dayjs.Dayjs;
+      function dayjs(config?: dayjs.ConfigType): dayjs.Dayjs;
     }
   }
 }
-
-declare const dayjs: typeof GoogleAppsScript.Libraries.dayjs;
