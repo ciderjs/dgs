@@ -7,7 +7,7 @@ declare namespace GoogleAppsScript {
      */
     namespace SpreadSheetsSQL {
       interface SpreadSheetsSQLInstance {
-        select(selects?: string[]): SpreadSheetsSQLInstance;
+        select(selects: string[]): SpreadSheetsSQLInstance;
         filter(filter: string): SpreadSheetsSQLInstance;
         orderBy(orderBy: string[], asc?: boolean): SpreadSheetsSQLInstance;
         result<T = Record<string, unknown>>(): T[];

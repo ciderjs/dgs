@@ -19,7 +19,7 @@ declare namespace GoogleAppsScript {
       interface SendTaskParams {
         room_id: string | number;
         body: string;
-        to_ids: string;
+        to_id_list: (string | number)[];
         limit?: number;
         limit_type?: 'none' | 'date' | 'time';
       }

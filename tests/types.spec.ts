@@ -199,7 +199,7 @@ describe('bundled GAS library type definitions', () => {
       await fs.writeFile(
         fixturePath,
         `
-export function verifyAllBundledLibraries() {
+export function verifyAllBundledLibraries(doGetEvent: GoogleAppsScript.Events.DoGet) {
   // OAuth2
   const oauth = OAuth2.createService('drive')
     .setAuthorizationBaseUrl('https://accounts.google.com/o/oauth2/auth')
@@ -209,19 +209,26 @@ export function verifyAllBundledLibraries() {
     .setLock(LockService.getUserLock())
     .setTokenFormat(OAuth2.TOKEN_FORMAT.JSON);
   const accessToken: string = oauth.getAccessToken();
+  const callbackOk: boolean = oauth.handleCallback(doGetEvent);
 
   // FirestoreApp
   const firestore = FirestoreApp.getFirestore('svc@proj.iam.gserviceaccount.com', 'key', 'proj');
-  const docs = firestore.query('users').Where('active', '==', true).Limit(10).Execute();
+  const docs = firestore.query('users').Where('active', '==', true).Where('deleted', 'null').Limit(10).Execute();
   const docPath: string | undefined = docs[0]?.path;
 
   // Cheerio (cheeriogs)
   const $ = Cheerio.load('<div class="item">Hello</div>');
   const text: string = $('.item').first().text();
+  const firstElType: string | undefined = $('.item').get(0)?.type;
+  $('.item').each(function () {
+    $(this).text();
+  });
+  const mapped: string[] = $('.item').map(() => ['a', 'b']).get();
 
   // ImgApp
   const blob = Utilities.newBlob('abc', 'image/png', 'sample.png');
   const size = ImgApp.getSize(blob);
+  const sizeWidth: number | null = 'Error' in size ? null : size.width;
   const resized = ImgApp.doResize(blob, 400);
   const ocr = ImgApp.extractText(resized.blob, { language: 'ja' });
 
@@ -235,10 +242,12 @@ export function verifyAllBundledLibraries() {
   // SlackApp
   const slack = SlackApp.create('xoxb-token');
   const slackRes = slack.chatPostMessage('#general', 'hello', { username: 'bot' });
+  const slackToken: string | undefined = slack.saveAccessToken('oauth-code');
 
   // ChatWorkClient
   const cw = ChatWorkClient.factory({ token: 'cw-token' });
   const cwRes = cw.sendMessage({ room_id: 12345, body: 'hello' });
+  const cwTask = cw.sendTask({ room_id: 12345, body: 'task', to_id_list: [101, 102] });
 
   // SpreadSheetsSQL
   const rows = SpreadSheetsSQL.open('sheet-id', 'Users')
@@ -248,9 +257,13 @@ export function verifyAllBundledLibraries() {
     .result<{ id: number; name: string }>();
 
   // dayjs
+  dayjs.dayjs.extend((_opt, DayjsClass) => {
+    const _fmt = DayjsClass.prototype.format;
+    void _fmt;
+  });
   const formatted: string = dayjs.dayjs('2026-12-19').add(1, 'D').format('YYYY/MM/DD');
 
-  Logger.log({ accessToken, docPath, size, ocr, parsed, slackRes, cwRes, rows, formatted });
+  Logger.log({ accessToken, callbackOk, docPath, firstElType, mapped, sizeWidth, ocr, parsed, slackRes, slackToken, cwRes, cwTask, rows, formatted });
 }
 `,
         'utf-8',
@@ -280,6 +293,15 @@ export function verifyNegativeCases() {
 
   // @ts-expect-error missing required token property
   ChatWorkClient.factory({});
+
+  // @ts-expect-error select requires column names array
+  SpreadSheetsSQL.open('sheet-id', 'Users').select();
+
+  // @ts-expect-error BetterLog does not define getLog()
+  BetterLog.useSpreadsheet('sheet-id').getLog();
+
+  // @ts-expect-error removeValueWithPrefixedKey is private upstream
+  OAuth2.createService('drive').getStorage().removeValueWithPrefixedKey('k');
 }
 `,
         'utf-8',

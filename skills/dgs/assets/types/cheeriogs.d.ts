@@ -61,7 +61,11 @@ declare namespace GoogleAppsScript {
         filter(
           selector:
             | string
-            | ((index: number, element: CheerioElement) => boolean),
+            | ((
+                this: CheerioElement,
+                index: number,
+                element: CheerioElement,
+              ) => boolean),
         ): CheerioSelection;
         not(selector: string): CheerioSelection;
         is(selector: string): boolean;
@@ -70,13 +74,23 @@ declare namespace GoogleAppsScript {
         last(): CheerioSelection;
         eq(index: number): CheerioSelection;
         get(): CheerioElement[];
-        get(index: number): CheerioElement;
+        get(index: number): CheerioElement | undefined;
         slice(start: number, end?: number): CheerioSelection;
 
         each(
-          func: (index: number, element: CheerioElement) => unknown,
+          func: (
+            this: CheerioElement,
+            index: number,
+            element: CheerioElement,
+          ) => unknown,
         ): CheerioSelection;
-        map<T>(func: (index: number, element: CheerioElement) => T): {
+        map<T>(
+          func: (
+            this: CheerioElement,
+            index: number,
+            element: CheerioElement,
+          ) => T | T[] | null | undefined,
+        ): {
           get(): T[];
         };
         toArray(): CheerioElement[];

@@ -184,4 +184,55 @@ describe('dgs-helper.mjs', () => {
       'declare const CustomOAuth: typeof GoogleAppsScript.Libraries.OAuth2;',
     );
   });
+
+  it('parses JSONC tsconfig files with comments and trailing commas', async () => {
+    await fs.writeFile(
+      path.join(tmpDir, 'tsconfig.json'),
+      `{
+  // Line comment with https://example.com
+  "compilerOptions": {
+    /* Block comment */
+    "types": ["google-apps-script",],
+    "typeRoots": ["./node_modules/@types",],
+  },
+  "include": ["src", "types",],
+}
+`,
+    );
+
+    const { stdout } = await execFileAsync(
+      process.execPath,
+      [HELPER_PATH, 'inspect'],
+      { cwd: tmpDir },
+    );
+    const info = JSON.parse(stdout);
+    expect(info.tsconfigs['tsconfig.json']).toEqual({
+      include: ['src', 'types'],
+      exclude: null,
+      types: ['google-apps-script'],
+      typeRoots: ['./node_modules/@types'],
+    });
+  });
+
+  it('rejects required flags that have no value in upsert-manifest', async () => {
+    const appsscriptPath = path.join(tmpDir, 'appsscript.json');
+    const initial = JSON.stringify({ timeZone: 'Asia/Tokyo' });
+    await fs.writeFile(appsscriptPath, initial);
+
+    await expect(
+      execFileAsync(process.execPath, [
+        HELPER_PATH,
+        'upsert-manifest',
+        '--appsscript',
+        appsscriptPath,
+        '--symbol',
+        'OAuth2',
+        '--id',
+        '1B7FSrk5Zi6L1rSxxTDgDEUsPzlukDsi4KGuTMorsTQHhGBzBkMun4iDF',
+        '--version',
+      ]),
+    ).rejects.toThrow();
+
+    expect(await fs.readFile(appsscriptPath, 'utf-8')).toBe(initial);
+  });
 });

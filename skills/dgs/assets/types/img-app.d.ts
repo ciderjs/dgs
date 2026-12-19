@@ -62,7 +62,13 @@ declare namespace GoogleAppsScript {
         text: string;
       }
 
-      function getSize(blob: GoogleAppsScript.Base.Blob): SizeResult;
+      interface SizeError {
+        Error: string;
+      }
+
+      function getSize(
+        blob: GoogleAppsScript.Base.Blob,
+      ): SizeResult | SizeError;
 
       function doResize(
         fileIdOrBlob: string | GoogleAppsScript.Base.Blob,

@@ -12,7 +12,7 @@
     "fix": "biome check --write skills tests && markdownlint-cli2 --fix \"**/*.md\"",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "verify": "pnpm dlx --yes skills add . --list --no-telemetry",
+    "verify": "pnpm dlx skills add . --list --no-telemetry",
     "check": "pnpm run lint && pnpm run typecheck && pnpm run test"
   },
   "keywords": [

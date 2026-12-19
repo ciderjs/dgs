@@ -26,10 +26,103 @@ async function exists(targetPath) {
   }
 }
 
-async function readJsonSafe(filePath) {
+function stripJsonc(raw) {
+  let out = '';
+  let inString = false;
+  let escaped = false;
+  let inLineComment = false;
+  let inBlockComment = false;
+
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i];
+    const next = raw[i + 1];
+
+    if (inLineComment) {
+      if (ch === '\n' || ch === '\r') {
+        inLineComment = false;
+        out += ch;
+      }
+      continue;
+    }
+
+    if (inBlockComment) {
+      if (ch === '*' && next === '/') {
+        inBlockComment = false;
+        i += 1;
+      }
+      continue;
+    }
+
+    if (inString) {
+      out += ch;
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+    } else if (ch === '/' && next === '/') {
+      inLineComment = true;
+      i += 1;
+    } else if (ch === '/' && next === '*') {
+      inBlockComment = true;
+      i += 1;
+    } else {
+      out += ch;
+    }
+  }
+
+  let cleaned = '';
+  inString = false;
+  escaped = false;
+  for (let i = 0; i < out.length; i += 1) {
+    const ch = out[i];
+    if (inString) {
+      cleaned += ch;
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      cleaned += ch;
+      continue;
+    }
+    if (ch === ',') {
+      let j = i + 1;
+      while (j < out.length && /\s/.test(out[j])) {
+        j += 1;
+      }
+      if (out[j] === '}' || out[j] === ']') {
+        continue;
+      }
+    }
+    cleaned += ch;
+  }
+
+  return cleaned;
+}
+
+function isNonEmptyString(value) {
+  return typeof value === 'string' && value.length > 0;
+}
+
+async function readJsonSafe(filePath, options = {}) {
   try {
     const raw = await fs.readFile(filePath, 'utf-8');
-    return JSON.parse(raw);
+    return JSON.parse(options.jsonc ? stripJsonc(raw) : raw);
   } catch {
     return null;
   }
@@ -81,7 +174,7 @@ async function cmdInspect(cwd) {
   );
   const tsconfigs = {};
   for (const file of tsconfigFiles) {
-    const parsed = await readJsonSafe(path.join(cwd, file));
+    const parsed = await readJsonSafe(path.join(cwd, file), { jsonc: true });
     tsconfigs[file] = parsed
       ? {
           include: parsed.include ?? null,
@@ -183,7 +276,12 @@ async function cmdVersions(scriptId) {
 
 async function cmdUpsertManifest(flags) {
   const { appsscript, symbol, id, version, dev } = flags;
-  if (!appsscript || !symbol || !id || !version) {
+  if (
+    !isNonEmptyString(appsscript) ||
+    !isNonEmptyString(symbol) ||
+    !isNonEmptyString(id) ||
+    !isNonEmptyString(version)
+  ) {
     console.error(
       JSON.stringify({
         error:
@@ -262,7 +360,7 @@ async function scanTypeDefinitions(typesDir) {
 async function cmdSyncGlobals(flags) {
   const { appsscript } = flags;
   const typesDir = flags['types-dir'];
-  if (!appsscript || !typesDir) {
+  if (!isNonEmptyString(appsscript) || !isNonEmptyString(typesDir)) {
     console.error(
       JSON.stringify({
         error: 'Required flags: --appsscript <path> --types-dir <dir>',

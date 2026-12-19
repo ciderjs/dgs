@@ -42,7 +42,6 @@ declare namespace GoogleAppsScript {
         getValue(key: string, optSkipMemoryCheck?: boolean): unknown;
         setValue(key: string, value: unknown): void;
         removeValue(key: string): void;
-        removeValueWithPrefixedKey(prefixedKey: string): void;
         reset(): void;
       }
 
@@ -86,7 +85,11 @@ declare namespace GoogleAppsScript {
         getAuthorizationUrl(
           optAdditionalParameters?: Record<string, string>,
         ): string;
-        handleCallback(callbackRequest: Record<string, unknown>): boolean;
+        handleCallback(
+          callbackRequest:
+            | GoogleAppsScript.Events.DoGet
+            | Record<string, unknown>,
+        ): boolean;
         hasAccess(): boolean;
         getAccessToken(): string;
         getIdToken(): string | undefined;

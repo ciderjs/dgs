@@ -17,7 +17,7 @@ Install directly into your AI coding agent (Claude Code, Cursor, Antigravity, Co
 npx skills add ciderjs/dgs
 ```
 
-Or copy this directory into your agent's skills folder (e.g., `.agents/skills/dgs/` or `~/.gemini/antigravity/skills/dgs/`).
+Or copy `skills/dgs/` into your agent's skills folder (e.g., `.agents/skills/dgs/` or `~/.gemini/antigravity/skills/dgs/`).
 
 ## Usage Examples
 

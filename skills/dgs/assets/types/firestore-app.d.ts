@@ -17,8 +17,8 @@ declare namespace GoogleAppsScript {
         | 'contains'
         | 'in'
         | 'contains_any'
-        | 'isNaN'
-        | 'isNull';
+        | 'nan'
+        | 'null';
 
       type OrderDirection = 'asc' | 'desc' | 'ASCENDING' | 'DESCENDING';
 

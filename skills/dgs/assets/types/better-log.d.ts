@@ -29,8 +29,6 @@ declare namespace GoogleAppsScript {
         log(message: unknown, ...optValues: unknown[]): BetterLogger;
         setLevel(logLevel: LogLevel): BetterLogger;
         getLevel(): LogLevel;
-        clear(): void;
-        getLog(): string;
       }
 
       function useSpreadsheet(

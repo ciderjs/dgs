@@ -102,7 +102,7 @@ declare namespace GoogleAppsScript {
         usersInfo(userId: string): SlackResponse;
         usersList(): SlackResponse;
         usersSetActive(): SlackResponse;
-        saveAccessToken(code: string): SlackResponse;
+        saveAccessToken(code: string): string | undefined;
         getAuthorizeUrl(
           callback: string,
           optArg?: Record<string, unknown>,

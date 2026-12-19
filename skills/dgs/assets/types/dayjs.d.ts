@@ -110,9 +110,14 @@ declare namespace GoogleAppsScript {
           locale(preset: string | ILocale, object?: Partial<ILocale>): Dayjs;
         }
 
+        interface DayjsConstructor {
+          new (config?: ConfigType): Dayjs;
+          prototype: Dayjs;
+        }
+
         type PluginFunc<T = unknown> = (
           option: T,
-          c: unknown,
+          c: DayjsConstructor,
           d: typeof dayjs,
         ) => void;
 
