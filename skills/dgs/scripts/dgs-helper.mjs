@@ -244,7 +244,7 @@ async function cmdVersions(scriptId) {
     const { stdout } = await execFileAsync(
       'npx',
       ['--no-install', 'clasp', 'versions', '--project', tmpClaspPath],
-      { timeout: 20000 },
+      { timeout: 20000, shell: true },
     );
     const lines = stdout.match(/\d+\s+-\s+.+/g) ?? [];
     const versions = lines
