@@ -2,8 +2,12 @@
 
 name: dgs
 description: Manage Google Apps Script (GAS) external libraries and TypeScript global namespace type definitions (.d.ts) in clasp projects. Use when adding or updating GAS libraries in appsscript.json, fixing "Cannot find name '<Library>'" TypeScript errors for GAS libraries (such as OAuth2, FirestoreApp, Cheerio, ImgApp, BetterLog, Parser, SlackApp, ChatWorkClient, SpreadSheetsSQL), or generating .d.ts files for public or private GAS libraries.
+compatibility: Requires login to `@google/clasp`
 license: MIT
 allowed-tools: "Read, Write, Edit, Bash"
+metadata:
+  author: ciderjs/luth
+  version: 0.2.0
 ---
 
 # dgs — GAS Library & TypeScript Global Namespace Manager
