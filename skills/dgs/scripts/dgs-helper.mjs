@@ -467,6 +467,37 @@ function isBuildOutputPath(relFilePath, context) {
   return isBuildOutputDir(dir, context);
 }
 
+async function resolveRealPathSafe(targetPath) {
+  try {
+    return await fs.realpath(targetPath);
+  } catch {
+    return path.resolve(targetPath);
+  }
+}
+
+async function isManifestBuildOutput(
+  projectRoot,
+  realProjectRoot,
+  absManifestPath,
+  relManifestPath,
+  buildContext,
+) {
+  if (
+    isInsideDir(projectRoot, absManifestPath) &&
+    isBuildOutputPath(relManifestPath, buildContext)
+  ) {
+    return true;
+  }
+  const realManifestPath = await resolveRealPathSafe(absManifestPath);
+  if (isInsideDir(realProjectRoot, realManifestPath)) {
+    const realRelPath = toRelPosix(realProjectRoot, realManifestPath);
+    if (isBuildOutputPath(realRelPath, buildContext)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 async function scanAppsscriptFiles(projectRoot, rootDir) {
   const found = new Set();
 
@@ -480,7 +511,7 @@ async function scanAppsscriptFiles(projectRoot, rootDir) {
 
     for (const entry of entries) {
       const fullPath = path.join(absDir, entry.name);
-      if (entry.name === 'appsscript.json') {
+      if (entry.name === 'appsscript.json' && !entry.isDirectory()) {
         let isManifestFile = entry.isFile();
         if (!isManifestFile && entry.isSymbolicLink()) {
           try {
@@ -790,14 +821,29 @@ function rankSourceCandidates(candidates, options) {
   });
 }
 
+function matchesDeclarationPath(relPath, rules) {
+  const segments = normalizeRelPath(relPath).split('/');
+  const candidates = segments.map((_, i) => ({
+    path: segments.slice(0, i + 1).join('/'),
+    isDir: i < segments.length - 1,
+  }));
+  let ignored = false;
+  for (const rule of rules) {
+    const hit = candidates.some(
+      (candidate) =>
+        (!rule.dirOnly || candidate.isDir) && rule.regex.test(candidate.path),
+    );
+    if (hit) {
+      ignored = !rule.negated;
+    }
+  }
+  return ignored;
+}
+
 function doesClaspIgnoreDts(content) {
   const rules = parseGitignore(content);
   if (rules.length === 0) return false;
-  return (
-    matchesGitignore('types', true, rules) ||
-    matchesGitignore('types/dgs', true, rules) ||
-    matchesGitignore('types/dgs/__dgs_probe__.d.ts', false, rules)
-  );
+  return matchesDeclarationPath('types/dgs/__dgs_probe__.d.ts', rules);
 }
 
 async function analyzeProject(projectRoot) {
@@ -826,10 +872,20 @@ async function analyzeProject(projectRoot) {
   };
   const rootDirIsBuildOutput = isBuildOutputDir(rootDir, buildContext);
 
+  const realProjectRoot = await resolveRealPathSafe(projectRoot);
   const rawSourceCandidates = [];
   const artifactPaths = [];
   for (const relFilePath of appsscriptFiles) {
-    if (isBuildOutputPath(relFilePath, buildContext)) {
+    const absFilePath = path.join(projectRoot, relFilePath);
+    if (
+      await isManifestBuildOutput(
+        projectRoot,
+        realProjectRoot,
+        absFilePath,
+        relFilePath,
+        buildContext,
+      )
+    ) {
       artifactPaths.push(relFilePath);
     } else {
       rawSourceCandidates.push(relFilePath);
@@ -1200,14 +1256,20 @@ async function cmdUpsertManifest(flags, cwd) {
 
   const absAppsscript = path.resolve(cwd, appsscript);
   const projectRoot = await resolveProjectRootForManifest(absAppsscript, cwd);
+  const realProjectRoot = await resolveRealPathSafe(projectRoot);
   const relAppsscript = toRelPosix(projectRoot, absAppsscript);
   const analysis = await analyzeProject(projectRoot);
   const isForced = force === true;
 
   if (
     !isForced &&
-    isInsideDir(projectRoot, absAppsscript) &&
-    isBuildOutputPath(relAppsscript, analysis.buildContext)
+    (await isManifestBuildOutput(
+      projectRoot,
+      realProjectRoot,
+      absAppsscript,
+      relAppsscript,
+      analysis.buildContext,
+    ))
   ) {
     const canonicalPath = analysis.appsscriptPath;
     const message = canonicalPath

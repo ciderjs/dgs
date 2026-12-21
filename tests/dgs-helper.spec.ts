@@ -564,7 +564,7 @@ describe('dgs-helper.mjs', () => {
       ]);
     });
 
-    it('discovers readable symlinked appsscript.json in rootDir "."', async () => {
+    it('discovers readable symlinked appsscript.json in rootDir "."', async (ctx) => {
       await writeJson('.clasp.json', { scriptId: 'abc', rootDir: '.' });
       const targetPath = await writeJson('canonical.json', {
         timeZone: 'Asia/Tokyo',
@@ -579,6 +579,7 @@ describe('dgs-helper.mjs', () => {
         await fs.symlink(targetPath, linkPath, 'file');
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code === 'EPERM') {
+          ctx.skip();
           return;
         }
         throw err;
@@ -589,6 +590,46 @@ describe('dgs-helper.mjs', () => {
       expect(info.appsscript.libraries).toEqual([
         { userSymbol: 'LinkedLib', libraryId: 'linked-id', version: '2' },
       ]);
+    });
+
+    it('classifies symlink pointing to build output manifest as artifact and blocks upsert-manifest', async (ctx) => {
+      await writeJson('.clasp.json', { scriptId: 'abc', rootDir: '.' });
+      const distManifest = await writeJson('dist/appsscript.json', {
+        timeZone: 'Asia/Tokyo',
+      });
+      const linkPath = path.join(tmpDir, 'appsscript.json');
+      try {
+        await fs.symlink(distManifest, linkPath, 'file');
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'EPERM') {
+          ctx.skip();
+          return;
+        }
+        throw err;
+      }
+
+      const info = await runInspect();
+      expect(info.appsscript.path).toBeNull();
+      expect(info.appsscript.sourceCandidates).toEqual([]);
+      expect(info.appsscript.artifactPaths).toEqual([
+        'appsscript.json',
+        'dist/appsscript.json',
+      ]);
+
+      await expect(
+        execFileAsync(process.execPath, [
+          HELPER_PATH,
+          'upsert-manifest',
+          '--appsscript',
+          linkPath,
+          '--symbol',
+          'OAuth2',
+          '--id',
+          '1B7FSrk5Zi6L1rSxxTDgDEUsPzlukDsi4KGuTMorsTQHhGBzBkMun4iDF',
+          '--version',
+          '43',
+        ]),
+      ).rejects.toThrow();
     });
 
     it('returns null and warns when only build output manifest exists', async () => {
@@ -995,6 +1036,7 @@ console.log('10 - Tenth\\n2 - Second\\n1 - Initial');
         { content: '# **/*.d.ts\n', expected: false },
         { content: '**/*.d.ts\n!**/*.d.ts\n', expected: false },
         { content: '**/*.d.ts\n!types/dgs/**/*.d.ts\n', expected: false },
+        { content: 'types/**\n!types/dgs/**/*.d.ts\n', expected: false },
         {
           content: '**/**\n!types/\n!types/dgs/\n!types/dgs/**/*.d.ts\n',
           expected: false,
