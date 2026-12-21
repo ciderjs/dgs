@@ -1,5 +1,7 @@
 # dgs — Agent Skill for Google Apps Script Library Types
 
+[![skills.sh](https://skills.sh/b/ciderjs/dgs)](https://skills.sh/ciderjs/dgs)
+
 **dgs** is an Agent Skill that manages external Google Apps Script (GAS) libraries in `appsscript.json` and generates/wires global namespace `.d.ts` files for local TypeScript (`clasp`) projects.
 
 ## Why an Agent Skill?
