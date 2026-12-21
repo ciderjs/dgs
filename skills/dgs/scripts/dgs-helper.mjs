@@ -480,8 +480,18 @@ async function scanAppsscriptFiles(projectRoot, rootDir) {
 
     for (const entry of entries) {
       const fullPath = path.join(absDir, entry.name);
-      if (entry.isFile() && entry.name === 'appsscript.json') {
-        found.add(toRelPosix(projectRoot, fullPath));
+      if (entry.name === 'appsscript.json') {
+        let isManifestFile = entry.isFile();
+        if (!isManifestFile && entry.isSymbolicLink()) {
+          try {
+            isManifestFile = (await fs.stat(fullPath)).isFile();
+          } catch {
+            isManifestFile = false;
+          }
+        }
+        if (isManifestFile) {
+          found.add(toRelPosix(projectRoot, fullPath));
+        }
       } else if (
         entry.isDirectory() &&
         depth < MAX_SCAN_DEPTH &&
@@ -750,7 +760,6 @@ function rankSourceCandidates(candidates, options) {
     const manifestDir = path.posix.dirname(normalizeRelPath(relFilePath));
     const matchesNonBuildRootDir =
       claspFound &&
-      rootDir !== '.' &&
       !rootDirIsBuildOutput &&
       relFilePath === normalizeRelPath(`${rootDir}/appsscript.json`);
     const matchesGasTs = matchesGasTsconfigScope(relFilePath, tsconfigMeta);
@@ -785,7 +794,8 @@ function doesClaspIgnoreDts(content) {
   const rules = parseGitignore(content);
   if (rules.length === 0) return false;
   return (
-    matchesGitignore('__dgs_probe__.d.ts', false, rules) ||
+    matchesGitignore('types', true, rules) ||
+    matchesGitignore('types/dgs', true, rules) ||
     matchesGitignore('types/dgs/__dgs_probe__.d.ts', false, rules)
   );
 }

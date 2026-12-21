@@ -536,6 +536,61 @@ describe('dgs-helper.mjs', () => {
       expect(info.warnings).toHaveLength(1);
     });
 
+    it('prioritizes root appsscript.json when clasp rootDir is "."', async () => {
+      await writeJson('.clasp.json', { scriptId: 'abc', rootDir: '.' });
+      await writeJson('appsscript.json', {
+        timeZone: 'Asia/Tokyo',
+        dependencies: {
+          libraries: [
+            { userSymbol: 'RootLib', libraryId: 'root-id', version: '1' },
+          ],
+        },
+      });
+      await writeJson('server/appsscript.json', { timeZone: 'UTC' });
+
+      const info = await runInspect();
+      expect(info.clasp).toEqual({
+        found: true,
+        rootDir: '.',
+        rootDirIsBuildOutput: false,
+      });
+      expect(info.appsscript.path).toBe('appsscript.json');
+      expect(info.appsscript.sourceCandidates).toEqual([
+        'appsscript.json',
+        'server/appsscript.json',
+      ]);
+      expect(info.appsscript.libraries).toEqual([
+        { userSymbol: 'RootLib', libraryId: 'root-id', version: '1' },
+      ]);
+    });
+
+    it('discovers readable symlinked appsscript.json in rootDir "."', async () => {
+      await writeJson('.clasp.json', { scriptId: 'abc', rootDir: '.' });
+      const targetPath = await writeJson('canonical.json', {
+        timeZone: 'Asia/Tokyo',
+        dependencies: {
+          libraries: [
+            { userSymbol: 'LinkedLib', libraryId: 'linked-id', version: '2' },
+          ],
+        },
+      });
+      const linkPath = path.join(tmpDir, 'appsscript.json');
+      try {
+        await fs.symlink(targetPath, linkPath, 'file');
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'EPERM') {
+          return;
+        }
+        throw err;
+      }
+
+      const info = await runInspect();
+      expect(info.appsscript.path).toBe('appsscript.json');
+      expect(info.appsscript.libraries).toEqual([
+        { userSymbol: 'LinkedLib', libraryId: 'linked-id', version: '2' },
+      ]);
+    });
+
     it('returns null and warns when only build output manifest exists', async () => {
       await writeJson('.clasp.json', { scriptId: 'abc', rootDir: 'dist' });
       await writeJson('dist/appsscript.json', { timeZone: 'Asia/Tokyo' });
@@ -939,7 +994,14 @@ console.log('10 - Tenth\\n2 - Second\\n1 - Initial');
       const cases = [
         { content: '# **/*.d.ts\n', expected: false },
         { content: '**/*.d.ts\n!**/*.d.ts\n', expected: false },
+        { content: '**/*.d.ts\n!types/dgs/**/*.d.ts\n', expected: false },
+        {
+          content: '**/**\n!types/\n!types/dgs/\n!types/dgs/**/*.d.ts\n',
+          expected: false,
+        },
         { content: '*.d.ts\n', expected: true },
+        { content: 'types/\n', expected: true },
+        { content: 'types/dgs/\n', expected: true },
         { content: '**/**\n!**/*.js\n', expected: true },
       ];
 
