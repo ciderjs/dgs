@@ -1031,6 +1031,37 @@ console.log('10 - Tenth\\n2 - Second\\n1 - Initial');
       expect(info.warnings.length).toBeGreaterThanOrEqual(2);
     });
 
+    it('ignores a directory named appsscript.json at configured rootDir and discovers nested manifests', async () => {
+      await fs.writeFile(
+        path.join(tmpDir, '.clasp.json'),
+        JSON.stringify({ scriptId: 'abc', rootDir: 'server' }),
+      );
+      const nestedManifest = path.join(
+        tmpDir,
+        'server',
+        'appsscript.json',
+        'appsscript.json',
+      );
+      await fs.mkdir(path.dirname(nestedManifest), { recursive: true });
+      await fs.writeFile(
+        nestedManifest,
+        JSON.stringify({ timeZone: 'Asia/Tokyo' }),
+      );
+
+      const { stdout } = await execFileAsync(
+        process.execPath,
+        [HELPER_PATH, 'inspect'],
+        { cwd: tmpDir },
+      );
+      const info = JSON.parse(stdout);
+      expect(info.appsscript.path).toBe(
+        'server/appsscript.json/appsscript.json',
+      );
+      expect(info.appsscript.sourceCandidates).toEqual([
+        'server/appsscript.json/appsscript.json',
+      ]);
+    });
+
     it('evaluates .claspignore comments, negations, and allowlists for ignoresDts', async () => {
       const cases = [
         { content: '# **/*.d.ts\n', expected: false },
@@ -1043,7 +1074,9 @@ console.log('10 - Tenth\\n2 - Second\\n1 - Initial');
         },
         { content: '*.d.ts\n', expected: true },
         { content: 'types/\n', expected: true },
+        { content: 'types/\n!types/\n', expected: false },
         { content: 'types/dgs/\n', expected: true },
+        { content: '**/*.d.ts\n!types/\n', expected: true },
         { content: '**/**\n!**/*.js\n', expected: true },
       ];
 

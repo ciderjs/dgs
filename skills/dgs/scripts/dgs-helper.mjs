@@ -498,6 +498,14 @@ async function isManifestBuildOutput(
   return false;
 }
 
+async function isRegularFile(targetPath) {
+  try {
+    return (await fs.stat(targetPath)).isFile();
+  } catch {
+    return false;
+  }
+}
+
 async function scanAppsscriptFiles(projectRoot, rootDir) {
   const found = new Set();
 
@@ -512,14 +520,9 @@ async function scanAppsscriptFiles(projectRoot, rootDir) {
     for (const entry of entries) {
       const fullPath = path.join(absDir, entry.name);
       if (entry.name === 'appsscript.json' && !entry.isDirectory()) {
-        let isManifestFile = entry.isFile();
-        if (!isManifestFile && entry.isSymbolicLink()) {
-          try {
-            isManifestFile = (await fs.stat(fullPath)).isFile();
-          } catch {
-            isManifestFile = false;
-          }
-        }
+        const isManifestFile =
+          entry.isFile() ||
+          (entry.isSymbolicLink() && (await isRegularFile(fullPath)));
         if (isManifestFile) {
           found.add(toRelPosix(projectRoot, fullPath));
         }
@@ -543,7 +546,7 @@ async function scanAppsscriptFiles(projectRoot, rootDir) {
     );
     if (
       isInsideDir(projectRoot, absRootManifest) &&
-      (await exists(absRootManifest))
+      (await isRegularFile(absRootManifest))
     ) {
       found.add(toRelPosix(projectRoot, absRootManifest));
     }
@@ -822,22 +825,23 @@ function rankSourceCandidates(candidates, options) {
 }
 
 function matchesDeclarationPath(relPath, rules) {
-  const segments = normalizeRelPath(relPath).split('/');
-  const candidates = segments.map((_, i) => ({
-    path: segments.slice(0, i + 1).join('/'),
-    isDir: i < segments.length - 1,
-  }));
-  let ignored = false;
+  const norm = normalizeRelPath(relPath);
+  const segments = norm.split('/');
+  const dirCandidates = segments
+    .slice(0, -1)
+    .map((_, i) => segments.slice(0, i + 1).join('/'));
+  let dirIgnored = false;
+  let fileIgnored = false;
   for (const rule of rules) {
-    const hit = candidates.some(
-      (candidate) =>
-        (!rule.dirOnly || candidate.isDir) && rule.regex.test(candidate.path),
-    );
-    if (hit) {
-      ignored = !rule.negated;
+    if (rule.dirOnly) {
+      if (dirCandidates.some((dir) => rule.regex.test(dir))) {
+        dirIgnored = !rule.negated;
+      }
+    } else if (rule.regex.test(norm)) {
+      fileIgnored = !rule.negated;
     }
   }
-  return ignored;
+  return dirIgnored || fileIgnored;
 }
 
 function doesClaspIgnoreDts(content) {
