@@ -1,6 +1,6 @@
 {
   "name": "@ciderjs/dgs",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Agent Skill and verified TypeScript global namespace definitions (.d.ts) for Google Apps Script libraries",
   "type": "module",
   "files": [
