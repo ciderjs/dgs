@@ -3,10 +3,11 @@
  * Zero-dependency deterministic helper for the `dgs` Agent Skill.
  *
  * Subcommands:
- *   inspect
- *   versions <scriptId>
- *   upsert-manifest --appsscript <path> --symbol <userSymbol> --id <libraryId> --version <ver> [--dev|--no-dev] [--force]
- *   sync-globals --appsscript <path> --types-dir <dir> [--strict]
+ *   inspect [--cwd <dir>]
+ *   versions <scriptId> [--cwd <dir>] [--timeout <ms>]
+ *   upsert-manifest --appsscript <path> --symbol <userSymbol> --id <libraryId> --version <ver> [--dev|--no-dev] [--force] [--cwd <dir>]
+ *   sync-globals --appsscript <path> --types-dir <dir> [--strict] [--cwd <dir>]
+ *   --help | -h
  */
 
 import { exec, execFile } from 'node:child_process';
@@ -228,25 +229,115 @@ async function readJsonSafe(filePath, options = {}) {
   return result.data;
 }
 
+const DEFAULT_VERSIONS_TIMEOUT_MS = 60000;
+const MAX_DIAGNOSTIC_OUTPUT_CHARS = 1000;
+
+const ALLOWED_FLAGS = {
+  inspect: new Set(['cwd', 'help']),
+  versions: new Set(['cwd', 'timeout', 'help']),
+  'upsert-manifest': new Set([
+    'appsscript',
+    'symbol',
+    'id',
+    'version',
+    'dev',
+    'no-dev',
+    'force',
+    'cwd',
+    'help',
+  ]),
+  'sync-globals': new Set(['appsscript', 'types-dir', 'strict', 'cwd', 'help']),
+};
+
+const USAGE_TEXT = [
+  'Usage: dgs-helper.mjs <command> [options]',
+  '',
+  'Commands:',
+  '  inspect [--cwd <dir>]',
+  '  versions <scriptId> [--cwd <dir>] [--timeout <ms>]',
+  '  upsert-manifest --appsscript <path> --symbol <userSymbol> --id <libraryId> --version <ver> [--dev|--no-dev] [--force] [--cwd <dir>]',
+  '  sync-globals --appsscript <path> --types-dir <dir> [--strict] [--cwd <dir>]',
+  '',
+  'Options:',
+  '  --cwd <dir>       Run against the specified project directory instead of process.cwd()',
+  '  --timeout <ms>    Timeout in milliseconds for `versions` (default: 60000)',
+  '  -h, --help        Show this help message',
+].join('\n');
+
+function isFlagToken(arg) {
+  if (!isNonEmptyString(arg)) return false;
+  if (arg.startsWith('--')) return true;
+  return /^-[A-Za-z]/.test(arg);
+}
+
 function parseFlags(args) {
   const flags = {};
   const positional = [];
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i];
-    if (arg.startsWith('--')) {
+    if (arg === '-h' || arg === '--help') {
+      flags.help = true;
+    } else if (arg.startsWith('--')) {
       const key = arg.slice(2);
       const next = args[i + 1];
-      if (!next || next.startsWith('--')) {
+      if (!next || isFlagToken(next)) {
         flags[key] = true;
       } else {
         flags[key] = next;
         i += 1;
       }
+    } else if (/^-[A-Za-z]/.test(arg)) {
+      flags[arg.slice(1)] = true;
     } else {
       positional.push(arg);
     }
   }
   return { flags, positional };
+}
+
+function validateFlags(command, flags) {
+  const allowed = ALLOWED_FLAGS[command];
+  if (!allowed) return;
+  const unknown = Object.keys(flags).filter((key) => !allowed.has(key));
+  if (unknown.length > 0) {
+    const formatted = unknown.map((k) => (k.length === 1 ? `-${k}` : `--${k}`));
+    console.error(
+      JSON.stringify({
+        error: `Unknown flag(s) for '${command}': ${formatted.join(', ')}`,
+      }),
+    );
+    process.exit(1);
+  }
+}
+
+async function resolveEffectiveCwd(flags) {
+  if (flags.cwd === undefined) return process.cwd();
+  if (!isNonEmptyString(flags.cwd)) {
+    console.error(
+      JSON.stringify({ error: 'Invalid --cwd: expected a directory path.' }),
+    );
+    process.exit(1);
+  }
+  const resolved = path.resolve(process.cwd(), flags.cwd);
+  try {
+    const stat = await fs.stat(resolved);
+    if (!stat.isDirectory()) {
+      console.error(
+        JSON.stringify({
+          error: `Invalid --cwd '${flags.cwd}': path is not a directory.`,
+        }),
+      );
+      process.exit(1);
+    }
+  } catch {
+    console.error(
+      JSON.stringify({
+        error: `Invalid --cwd '${flags.cwd}': directory does not exist.`,
+      }),
+    );
+    process.exit(1);
+  }
+  return resolved;
 }
 
 const BUILD_OUTPUT_DIR_NAMES = new Set([
@@ -738,6 +829,9 @@ async function discoverTsconfigs(projectRoot, appsscriptFiles, gitignoreRules) {
       relPath,
       outDir,
       isGas: isGasTsconfig(relPath, summary),
+      lib: Array.isArray(parsed.compilerOptions?.lib)
+        ? parsed.compilerOptions.lib.filter(isNonEmptyString)
+        : [],
       includeDirs: includeDirs.filter((dir) => dir !== '.'),
       excludeDirs: excludeDirs.filter((dir) => dir !== '.'),
     });
@@ -931,6 +1025,21 @@ async function analyzeProject(projectRoot) {
       `Selected manifest '${appsscriptPath}' is outside non-build clasp rootDir '${rootDir}'. Confirm your clasp layout before editing.`,
     );
   }
+  for (const meta of tsconfigMeta) {
+    if (!meta.isGas) continue;
+    const hasDomLib = meta.lib.some((entry) => entry.toLowerCase() === 'dom');
+    const hasFrontendDir = meta.includeDirs.some((dir) =>
+      /^(?:src|client|frontend)(?:\/|$)/i.test(dir),
+    );
+    const hasServerDir = meta.includeDirs.some((dir) =>
+      /(?:^|\/)(?:server|gas|backend)(?:\/|$)/i.test(dir),
+    );
+    if (hasDomLib || (hasFrontendDir && hasServerDir)) {
+      warnings.push(
+        `'${meta.relPath}' appears to mix GAS types with browser/frontend scope. Avoid referencing GAS library globals from frontend code, or split GAS code into a dedicated tsconfig.gas.json.`,
+      );
+    }
+  }
 
   return {
     claspFound,
@@ -1098,24 +1207,35 @@ function isCommandNotFoundError(err) {
   );
 }
 
-async function runClaspVersions(tmpDir, cwd) {
-  const execOpts = { cwd: tmpDir, timeout: 20000 };
+function truncateDiagnostic(value) {
+  if (typeof value !== 'string') return '';
+  const trimmed = value.trim();
+  if (trimmed.length <= MAX_DIAGNOSTIC_OUTPUT_CHARS) return trimmed;
+  return `${trimmed.slice(0, MAX_DIAGNOSTIC_OUTPUT_CHARS)}...`;
+}
+
+async function runClaspVersions(tmpClaspPath, cwd, timeoutMs) {
+  const execOpts = { cwd, timeout: timeoutMs };
   const localClaspBin = await resolveLocalClaspBin(cwd);
   if (localClaspBin) {
     return execFileAsync(
       process.execPath,
-      [localClaspBin, 'versions', '--project', '.clasp.json'],
+      [localClaspBin, 'versions', '--project', tmpClaspPath],
       execOpts,
     );
   }
 
   if (process.platform === 'win32') {
+    const quotedProject = `"${tmpClaspPath.replace(/"/g, '\\"')}"`;
     try {
-      return await execAsync('clasp versions --project .clasp.json', execOpts);
+      return await execAsync(
+        `clasp versions --project ${quotedProject}`,
+        execOpts,
+      );
     } catch (err) {
       if (!isCommandNotFoundError(err)) throw err;
       return execAsync(
-        'npx --no-install clasp versions --project .clasp.json',
+        `npx --no-install clasp versions --project ${quotedProject}`,
         execOpts,
       );
     }
@@ -1124,20 +1244,20 @@ async function runClaspVersions(tmpDir, cwd) {
   try {
     return await execFileAsync(
       'clasp',
-      ['versions', '--project', '.clasp.json'],
+      ['versions', '--project', tmpClaspPath],
       execOpts,
     );
   } catch (err) {
     if (!isCommandNotFoundError(err)) throw err;
     return execFileAsync(
       'npx',
-      ['--no-install', 'clasp', 'versions', '--project', '.clasp.json'],
+      ['--no-install', 'clasp', 'versions', '--project', tmpClaspPath],
       execOpts,
     );
   }
 }
 
-async function cmdVersions(scriptId, cwd) {
+async function cmdVersions(scriptId, flags, cwd) {
   if (!isNonEmptyString(scriptId)) {
     console.error(JSON.stringify({ error: 'Missing required <scriptId>' }));
     process.exit(1);
@@ -1151,6 +1271,19 @@ async function cmdVersions(scriptId, cwd) {
     process.exit(1);
   }
 
+  let timeoutMs = DEFAULT_VERSIONS_TIMEOUT_MS;
+  if (flags.timeout !== undefined) {
+    if (!isValidVersion(flags.timeout) || Number(flags.timeout) <= 0) {
+      console.error(
+        JSON.stringify({
+          error: `Invalid --timeout '${String(flags.timeout)}'. Must be a positive integer in milliseconds.`,
+        }),
+      );
+      process.exit(1);
+    }
+    timeoutMs = Number(flags.timeout);
+  }
+
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'dgs-versions-'));
   const tmpClaspPath = path.join(tmpDir, '.clasp.json');
   try {
@@ -1159,7 +1292,7 @@ async function cmdVersions(scriptId, cwd) {
       JSON.stringify({ scriptId }, null, 2),
       'utf-8',
     );
-    const { stdout } = await runClaspVersions(tmpDir, cwd);
+    const { stdout } = await runClaspVersions(tmpClaspPath, cwd, timeoutMs);
     const lines = stdout.match(/\d+\s+-\s+.+/g) ?? [];
     const versions = lines
       .map((line) => {
@@ -1172,14 +1305,39 @@ async function cmdVersions(scriptId, cwd) {
       .sort((a, b) => Number(a.version) - Number(b.version));
 
     const latest = versions.at(-1) ?? null;
-    console.log(JSON.stringify({ scriptId, latest, versions }, null, 2));
+    const hasDeployedVersions = versions.length > 0;
+    const firstLine = stdout
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .find((line) => line.length > 0);
+    console.log(
+      JSON.stringify(
+        {
+          scriptId,
+          hasDeployedVersions,
+          latest,
+          versions,
+          ...(!hasDeployedVersions && firstLine ? { message: firstLine } : {}),
+        },
+        null,
+        2,
+      ),
+    );
   } catch (err) {
+    const errObj = err && typeof err === 'object' ? err : {};
+    const stderr = truncateDiagnostic(errObj.stderr);
+    const stdout = truncateDiagnostic(errObj.stdout);
     console.log(
       JSON.stringify(
         {
           scriptId,
           error: err instanceof Error ? err.message : String(err),
-          hint: 'Ensure @google/clasp is installed and logged in, or ask the user for the version number.',
+          exitCode: typeof errObj.code === 'number' ? errObj.code : null,
+          killed: Boolean(errObj.killed),
+          signal: typeof errObj.signal === 'string' ? errObj.signal : null,
+          ...(stderr ? { stderr } : {}),
+          ...(stdout ? { stdout } : {}),
+          hint: 'Ensure @google/clasp is installed and logged in, check network/timeout (--timeout <ms>), or ask the user for the version number.',
         },
         null,
         2,
@@ -1187,7 +1345,16 @@ async function cmdVersions(scriptId, cwd) {
     );
     process.exitCode = 1;
   } finally {
-    await fs.rm(tmpDir, { recursive: true, force: true });
+    try {
+      await fs.rm(tmpDir, {
+        recursive: true,
+        force: true,
+        maxRetries: 3,
+        retryDelay: 200,
+      });
+    } catch {
+      // Ignore transient cleanup errors (e.g. Windows EBUSY) so the command outcome is not masked.
+    }
   }
 }
 
@@ -1291,7 +1458,7 @@ async function cmdUpsertManifest(flags, cwd) {
     process.exit(1);
   }
 
-  const manifestResult = await readJsonDetailed(appsscript);
+  const manifestResult = await readJsonDetailed(absAppsscript);
   if (!manifestResult.exists) {
     console.error(
       JSON.stringify({ error: `Cannot read manifest '${appsscript}'.` }),
@@ -1358,7 +1525,7 @@ async function cmdUpsertManifest(flags, cwd) {
 
   config.dependencies.libraries = nextLibs;
   await fs.writeFile(
-    appsscript,
+    absAppsscript,
     `${JSON.stringify(config, null, 2)}\n`,
     'utf-8',
   );
@@ -1396,7 +1563,7 @@ async function scanTypeDefinitions(typesDir) {
   return definitions;
 }
 
-async function cmdSyncGlobals(flags) {
+async function cmdSyncGlobals(flags, cwd) {
   const { appsscript, strict } = flags;
   const typesDir = flags['types-dir'];
   if (!isNonEmptyString(appsscript) || !isNonEmptyString(typesDir)) {
@@ -1408,7 +1575,9 @@ async function cmdSyncGlobals(flags) {
     process.exit(1);
   }
 
-  const manifestResult = await readJsonDetailed(appsscript);
+  const absAppsscript = path.resolve(cwd, appsscript);
+  const absTypesDir = path.resolve(cwd, typesDir);
+  const manifestResult = await readJsonDetailed(absAppsscript);
   if (!manifestResult.exists || manifestResult.parseError) {
     console.error(JSON.stringify({ error: `Cannot read ${appsscript}` }));
     process.exit(1);
@@ -1481,7 +1650,7 @@ async function cmdSyncGlobals(flags) {
     process.exit(1);
   }
 
-  const definitions = await scanTypeDefinitions(typesDir);
+  const definitions = await scanTypeDefinitions(absTypesDir);
 
   const bindings = [];
   const unmatched = [];
@@ -1536,35 +1705,56 @@ async function cmdSyncGlobals(flags) {
     '',
   ];
 
-  await fs.mkdir(typesDir, { recursive: true });
-  const outPath = path.join(typesDir, 'globals.d.ts');
-  await fs.writeFile(outPath, lines.join('\n'), 'utf-8');
+  await fs.mkdir(absTypesDir, { recursive: true });
+  const absOutPath = path.join(absTypesDir, 'globals.d.ts');
+  await fs.writeFile(absOutPath, lines.join('\n'), 'utf-8');
 
+  const outPath = flags.cwd ? absOutPath : path.join(typesDir, 'globals.d.ts');
   console.log(JSON.stringify({ outPath, bindings, unmatched }, null, 2));
 }
 
 async function main() {
   const [, , command, ...rest] = process.argv;
+  if (!command) {
+    console.error(USAGE_TEXT);
+    process.exit(1);
+  }
+  if (command === '-h' || command === '--help') {
+    console.log(USAGE_TEXT);
+    return;
+  }
+
   const { flags, positional } = parseFlags(rest);
+  if (flags.help === true) {
+    console.log(USAGE_TEXT);
+    return;
+  }
+
+  if (!Object.hasOwn(ALLOWED_FLAGS, command)) {
+    console.error(
+      JSON.stringify({
+        error: `Unknown command '${command}'. Run with --help to see available commands.`,
+      }),
+    );
+    process.exit(1);
+  }
+
+  validateFlags(command, flags);
+  const effectiveCwd = await resolveEffectiveCwd(flags);
 
   switch (command) {
     case 'inspect':
-      await cmdInspect(process.cwd());
+      await cmdInspect(effectiveCwd);
       break;
     case 'versions':
-      await cmdVersions(positional[0], process.cwd());
+      await cmdVersions(positional[0], flags, effectiveCwd);
       break;
     case 'upsert-manifest':
-      await cmdUpsertManifest(flags, process.cwd());
+      await cmdUpsertManifest(flags, effectiveCwd);
       break;
     case 'sync-globals':
-      await cmdSyncGlobals(flags);
+      await cmdSyncGlobals(flags, effectiveCwd);
       break;
-    default:
-      console.error(
-        'Usage: dgs-helper.mjs <inspect|versions|upsert-manifest|sync-globals> [options]',
-      );
-      process.exit(1);
   }
 }
 

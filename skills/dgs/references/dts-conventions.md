@@ -75,3 +75,12 @@ declare const OAuth2: typeof GoogleAppsScript.Libraries.OAuth2;
 
 - Calling functions under the namespace (`OAuth2.createService('drive')`) works globally with full autocompletion and inferred return types.
 - If a consumer needs an explicit type annotation, they can use `GoogleAppsScript.Libraries.OAuth2.OAuth2Service` or `ReturnType<typeof OAuth2.createService>`.
+
+## 5. Checklist for Private or Cloned Libraries
+
+When generating `.d.ts` files by reading cloned GAS library source code, check these common pitfalls before finalizing:
+
+1. **Transitive library dependencies (`appsscript.json`)**: Inspect the cloned library's own `appsscript.json` (`dependencies.libraries`). If it depends on another library with `developmentMode: true` or `version: "0"`, flag this risk to the user when reporting the setup.
+2. **JSDoc vs. runtime behavior**: Verify parameter defaults, optionality, and fallback return values against the actual JS implementation—do not blindly trust JSDoc comments (for example, a JSDoc comment claiming `@return {string}` when the runtime returns `null` or `''`, or misspelled JSDoc types).
+3. **Unintentional public test helpers**: In GAS, any top-level function without a trailing `_` (e.g., `testFoo`, `debugBar`) is exported publicly. Either omit obvious debug/test helpers with a brief note to the user, or mark them `@deprecated` / internal so consumers do not accidentally call them.
+4. **Provisional `userSymbol` for unlisted libraries**: When the user has not specified a `userSymbol` for a private/unlisted library, state clearly that the chosen symbol is provisional and confirm whether they want a different identifier before or right after wiring `appsscript.json`.

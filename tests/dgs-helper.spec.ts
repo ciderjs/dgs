@@ -801,6 +801,7 @@ console.log('10 - Tenth\\n2 - Second\\n1 - Initial');
       expect(stderr).not.toContain('DEP0190');
       expect(JSON.parse(stdout)).toEqual({
         scriptId: 'valid_Script-Id123',
+        hasDeployedVersions: true,
         latest: { version: '10', description: 'Tenth' },
         versions: [
           { version: '1', description: 'Initial' },
@@ -808,6 +809,83 @@ console.log('10 - Tenth\\n2 - Second\\n1 - Initial');
           { version: '10', description: 'Tenth' },
         ],
       });
+    });
+
+    it('reports hasDeployedVersions=false and message when a library has no deployed versions', async () => {
+      const claspPkgDir = path.join(tmpDir, 'node_modules', '@google', 'clasp');
+      await fs.mkdir(claspPkgDir, { recursive: true });
+      await fs.writeFile(
+        path.join(claspPkgDir, 'package.json'),
+        JSON.stringify({
+          name: '@google/clasp',
+          bin: { clasp: './cli.mjs' },
+        }),
+      );
+      await fs.writeFile(
+        path.join(claspPkgDir, 'cli.mjs'),
+        `console.log('No deployed versions of script.');\n`,
+      );
+
+      const { stdout } = await execFileAsync(
+        process.execPath,
+        [HELPER_PATH, 'versions', 'unversioned_Lib-1'],
+        { cwd: tmpDir },
+      );
+
+      expect(JSON.parse(stdout)).toEqual({
+        scriptId: 'unversioned_Lib-1',
+        hasDeployedVersions: false,
+        latest: null,
+        versions: [],
+        message: 'No deployed versions of script.',
+      });
+    });
+
+    it('surfaces stderr and exitCode diagnostics when clasp versions fails', async () => {
+      const claspPkgDir = path.join(tmpDir, 'node_modules', '@google', 'clasp');
+      await fs.mkdir(claspPkgDir, { recursive: true });
+      await fs.writeFile(
+        path.join(claspPkgDir, 'package.json'),
+        JSON.stringify({
+          name: '@google/clasp',
+          bin: { clasp: './cli.mjs' },
+        }),
+      );
+      await fs.writeFile(
+        path.join(claspPkgDir, 'cli.mjs'),
+        `console.error('Error: Not logged in.'); process.exit(2);\n`,
+      );
+
+      let failedErr: { stdout?: string; code?: number } | null = null;
+      try {
+        await execFileAsync(
+          process.execPath,
+          [HELPER_PATH, 'versions', 'private_Lib-1', '--timeout', '5000'],
+          { cwd: tmpDir },
+        );
+      } catch (err) {
+        failedErr = err as { stdout?: string; code?: number };
+      }
+
+      expect(failedErr).not.toBeNull();
+      expect(failedErr?.code).toBe(1);
+      const parsed = JSON.parse(failedErr?.stdout ?? '{}');
+      expect(parsed.scriptId).toBe('private_Lib-1');
+      expect(parsed.exitCode).toBe(2);
+      expect(parsed.killed).toBe(false);
+      expect(parsed.stderr).toContain('Not logged in.');
+    });
+
+    it('rejects invalid --timeout in versions command', async () => {
+      await expect(
+        execFileAsync(process.execPath, [
+          HELPER_PATH,
+          'versions',
+          'valid_Lib-1',
+          '--timeout',
+          '0',
+        ]),
+      ).rejects.toThrow();
     });
 
     it('rejects invalid scriptId in versions command', async () => {
@@ -1093,6 +1171,121 @@ console.log('10 - Tenth\\n2 - Second\\n1 - Initial');
           ignoresDts: testCase.expected,
         });
       }
+    });
+
+    it('warns when a GAS tsconfig mixes DOM lib or frontend and server directories', async () => {
+      await fs.writeFile(
+        path.join(tmpDir, 'tsconfig.app.json'),
+        JSON.stringify({
+          compilerOptions: {
+            lib: ['ES2023', 'DOM'],
+            types: ['google-apps-script'],
+          },
+          include: ['src', 'server'],
+        }),
+      );
+      await fs.writeFile(
+        path.join(tmpDir, 'appsscript.json'),
+        JSON.stringify({ timeZone: 'Asia/Tokyo' }),
+      );
+
+      const { stdout } = await execFileAsync(
+        process.execPath,
+        [HELPER_PATH, 'inspect'],
+        { cwd: tmpDir },
+      );
+      const info = JSON.parse(stdout);
+      expect(
+        info.warnings.some(
+          (w: string) =>
+            w.includes('tsconfig.app.json') &&
+            w.includes('mix GAS types with browser/frontend scope'),
+        ),
+      ).toBe(true);
+    });
+
+    it('supports --help/-h and rejects unknown flags', async () => {
+      const topHelp = await execFileAsync(process.execPath, [
+        HELPER_PATH,
+        '--help',
+      ]);
+      expect(topHelp.stdout).toContain('Usage: dgs-helper.mjs');
+
+      const subHelp = await execFileAsync(process.execPath, [
+        HELPER_PATH,
+        'inspect',
+        '-h',
+      ]);
+      expect(subHelp.stdout).toContain('Usage: dgs-helper.mjs');
+
+      await expect(
+        execFileAsync(process.execPath, [
+          HELPER_PATH,
+          'inspect',
+          '--unknown-flag',
+        ]),
+      ).rejects.toThrow();
+    });
+
+    it('supports --cwd across inspect, upsert-manifest, and sync-globals', async () => {
+      const projectDir = path.join(tmpDir, 'nested-project');
+      const serverDir = path.join(projectDir, 'server');
+      const typesDir = path.join(serverDir, 'types', 'dgs');
+      await fs.mkdir(typesDir, { recursive: true });
+      await fs.writeFile(
+        path.join(serverDir, 'appsscript.json'),
+        JSON.stringify({ timeZone: 'Asia/Tokyo' }),
+      );
+      await fs.writeFile(
+        path.join(typesDir, 'oauth2.d.ts'),
+        `/** @scriptId oauth-id-cwd */\ndeclare namespace GoogleAppsScript { namespace Libraries { namespace OAuth2 { function createService(name: string): void; } } }\n`,
+      );
+
+      const inspectRes = await execFileAsync(process.execPath, [
+        HELPER_PATH,
+        'inspect',
+        '--cwd',
+        projectDir,
+      ]);
+      expect(JSON.parse(inspectRes.stdout).appsscript.path).toBe(
+        'server/appsscript.json',
+      );
+
+      await execFileAsync(process.execPath, [
+        HELPER_PATH,
+        'upsert-manifest',
+        '--cwd',
+        projectDir,
+        '--appsscript',
+        'server/appsscript.json',
+        '--symbol',
+        'OAuth2',
+        '--id',
+        'oauth-id-cwd',
+        '--version',
+        '43',
+      ]);
+
+      const syncRes = await execFileAsync(process.execPath, [
+        HELPER_PATH,
+        'sync-globals',
+        '--cwd',
+        projectDir,
+        '--appsscript',
+        'server/appsscript.json',
+        '--types-dir',
+        'server/types/dgs',
+      ]);
+      const syncJson = JSON.parse(syncRes.stdout);
+      expect(syncJson.bindings).toHaveLength(1);
+      expect(syncJson.unmatched).toEqual([]);
+      const generated = await fs.readFile(
+        path.join(typesDir, 'globals.d.ts'),
+        'utf-8',
+      );
+      expect(generated).toContain(
+        'declare const OAuth2: typeof GoogleAppsScript.Libraries.OAuth2;',
+      );
     });
   });
 });

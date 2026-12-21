@@ -6,12 +6,14 @@ license: MIT
 allowed-tools: "Read, Write, Edit, Bash"
 metadata:
   author: ciderjs/luth
-  version: 0.2.1
+  version: 0.2.2
 ---
 
 # dgs — GAS Library & TypeScript Global Namespace Manager
 
 Manage external Google Apps Script (GAS) libraries in `appsscript.json` and wire accurate global namespace `.d.ts` definitions into local TypeScript (`clasp`) projects without triple-slash directives.
+
+> **Skill precedence**: If the target repository contains a project-bundled `.agents/skills/dgs/` directory, prefer its `SKILL.md` and `scripts/dgs-helper.mjs` over any globally installed copy so project-pinned fixes and helper behavior are used.
 
 ## Core Principles
 
@@ -52,13 +54,14 @@ Consult `references/tsconfig-patterns.md` to pick the right target directory for
 3. Determine `libraryId`, `userSymbol`, and `version`:
    - For known libraries: use `libraryId` and default `userSymbol` from `known-libraries.json` (respecting any custom `userSymbol` the user specifies).
    - For unlisted or private libraries: ask the user for the `scriptId` (and optional GitHub repo URL if public).
-   - Fetch available versions:
+   - Fetch available versions (supports `--cwd <dir>` and `--timeout <ms>`, default 60s):
 
      ```bash
      node <skill_dir>/scripts/dgs-helper.mjs versions <scriptId>
      ```
 
-   - If `clasp versions` fails (e.g., not logged in or no read permission on the library), ask the user for the version number instead of guessing.
+   - If `hasDeployedVersions` is `false` (e.g., `No deployed versions of script.`): do **not** assume a version number. Ask the user whether they want to deploy a numbered version in Apps Script first (recommended for production) or reference HEAD via `--version 0 --dev` (`developmentMode: true`, which tracks unsaved/latest HEAD edits and is generally unsuitable for production).
+   - If `clasp versions` fails (check the returned `stderr` / `killed` / `exitCode` fields to distinguish auth, permission, timeout, or sandbox network blocks), ask the user for the version number instead of guessing.
 
 ### Step 3: Install or Generate Layer 1 `.d.ts`
 
@@ -70,8 +73,8 @@ Create the server-side types directory (default: `<serverRoot>/types/dgs/`, e.g.
   1. Read `references/dts-conventions.md` carefully before writing a single line of `.d.ts`.
   2. Obtain the library source:
      - Public OSS library: inspect its `sourceRepo` on GitHub (or user-provided URL).
-     - Private GAS library the user has access to: temporarily `clasp clone <scriptId>` into a scratch directory outside the repo (and remove it immediately after reading).
-  3. Generate `<typesDir>/<id>.d.ts` following `references/dts-conventions.md`:
+     - Private GAS library the user has access to: create a temporary scratch directory outside the repo, `cd` into it, and run `clasp clone <scriptId>` **without `--rootDir`** (in `@google/clasp` v3.4+, passing an absolute `--rootDir` triggers a security error). Remove the scratch directory immediately after reading.
+  3. Generate `<typesDir>/<id>.d.ts` following `references/dts-conventions.md` (including Section 5 for private/cloned libraries—check transitive dependencies, JSDoc vs. runtime mismatches, unintended public helpers, and confirm provisional `userSymbol` names):
      - Exclude all functions ending with `_` (private in GAS).
      - Map GAS JSDoc types (`SpreadsheetApp.Sheet`, `DriveApp.File`, `PropertiesService.Properties`, `UrlFetchApp.HTTPResponse`, `HtmlService.HtmlOutput`, etc.) to `@types/google-apps-script` namespaces (`GoogleAppsScript.Spreadsheet.Sheet`, `GoogleAppsScript.Drive.File`, etc.).
      - Model factory return values as `interface`, not `new`-able `class`, unless the library explicitly exposes a constructible class.
