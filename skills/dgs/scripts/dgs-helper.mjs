@@ -5,16 +5,17 @@
  * Subcommands:
  *   inspect
  *   versions <scriptId>
- *   upsert-manifest --appsscript <path> --symbol <userSymbol> --id <libraryId> --version <ver> [--dev]
- *   sync-globals --appsscript <path> --types-dir <dir>
+ *   upsert-manifest --appsscript <path> --symbol <userSymbol> --id <libraryId> --version <ver> [--dev|--no-dev] [--force]
+ *   sync-globals --appsscript <path> --types-dir <dir> [--strict]
  */
 
-import { execFile } from 'node:child_process';
+import { exec, execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
+const execAsync = promisify(exec);
 const execFileAsync = promisify(execFile);
 
 async function exists(targetPath) {
@@ -118,17 +119,113 @@ function stripJsonc(raw) {
   return cleaned;
 }
 
+const SCRIPT_ID_RE = /^[A-Za-z0-9_-]+$/;
+const IDENTIFIER_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
+const VERSION_RE = /^\d+$/;
+const RESERVED_WORDS = new Set([
+  'await',
+  'break',
+  'case',
+  'catch',
+  'class',
+  'const',
+  'continue',
+  'debugger',
+  'default',
+  'delete',
+  'do',
+  'else',
+  'enum',
+  'export',
+  'extends',
+  'false',
+  'finally',
+  'for',
+  'function',
+  'if',
+  'implements',
+  'import',
+  'in',
+  'instanceof',
+  'interface',
+  'let',
+  'new',
+  'null',
+  'package',
+  'private',
+  'protected',
+  'public',
+  'return',
+  'static',
+  'super',
+  'switch',
+  'this',
+  'throw',
+  'true',
+  'try',
+  'typeof',
+  'var',
+  'void',
+  'while',
+  'with',
+  'yield',
+]);
+
 function isNonEmptyString(value) {
   return typeof value === 'string' && value.length > 0;
 }
 
-async function readJsonSafe(filePath, options = {}) {
+function isValidScriptId(value) {
+  return isNonEmptyString(value) && SCRIPT_ID_RE.test(value);
+}
+
+function isValidUserSymbol(value) {
+  return (
+    isNonEmptyString(value) &&
+    IDENTIFIER_RE.test(value) &&
+    !RESERVED_WORDS.has(value)
+  );
+}
+
+function isValidVersion(value) {
+  return isNonEmptyString(value) && VERSION_RE.test(value);
+}
+
+function isValidManifestVersion(value) {
+  if (typeof value === 'string') return isValidVersion(value);
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0;
+}
+
+function isPlainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+async function readJsonDetailed(filePath, options = {}) {
+  let raw;
   try {
-    const raw = await fs.readFile(filePath, 'utf-8');
-    return JSON.parse(options.jsonc ? stripJsonc(raw) : raw);
-  } catch {
-    return null;
+    raw = await fs.readFile(filePath, 'utf-8');
+  } catch (err) {
+    if (
+      err &&
+      typeof err === 'object' &&
+      'code' in err &&
+      err.code === 'ENOENT'
+    ) {
+      return { exists: false, data: null, parseError: false };
+    }
+    return { exists: true, data: null, parseError: true };
   }
+  try {
+    const data = JSON.parse(options.jsonc ? stripJsonc(raw) : raw);
+    return { exists: true, data, parseError: false };
+  } catch {
+    return { exists: true, data: null, parseError: true };
+  }
+}
+
+async function readJsonSafe(filePath, options = {}) {
+  const result = await readJsonDetailed(filePath, options);
+  return result.data;
 }
 
 function parseFlags(args) {
@@ -152,40 +249,757 @@ function parseFlags(args) {
   return { flags, positional };
 }
 
-async function cmdInspect(cwd) {
-  const claspPath = path.join(cwd, '.clasp.json');
-  const claspConfig = await readJsonSafe(claspPath);
-  const rootDir = claspConfig?.rootDir ?? '.';
+const BUILD_OUTPUT_DIR_NAMES = new Set([
+  'dist',
+  'build',
+  'out',
+  '.output',
+  '.clasp-dist',
+  'bundle',
+  'release',
+  'target',
+]);
 
-  const appsscriptCandidates = [
-    path.join(cwd, rootDir, 'appsscript.json'),
-    path.join(cwd, 'appsscript.json'),
-  ];
-  let appsscriptPath = null;
-  let appsscriptConfig = null;
-  for (const candidate of appsscriptCandidates) {
-    if (await exists(candidate)) {
-      appsscriptPath = path.relative(cwd, candidate) || 'appsscript.json';
-      appsscriptConfig = await readJsonSafe(candidate);
-      break;
+const SKIP_SCAN_DIRS = new Set([
+  'node_modules',
+  '.git',
+  '.hg',
+  '.svn',
+  '.pnpm-store',
+  '.yarn',
+  '.cache',
+  '.next',
+  '.nuxt',
+  '.svelte-kit',
+  '.vite',
+  '.turbo',
+  '.astro',
+  'coverage',
+]);
+
+const PREFERRED_SOURCE_DIRS = [
+  'server',
+  'gas',
+  'backend',
+  'src/server',
+  'src/gas',
+  'src/backend',
+  'src',
+  'public',
+  'static',
+  'assets',
+  '.',
+];
+
+const MAX_SCAN_DEPTH = 4;
+
+const SCRIPT_FILE_EXT_RE = /\.(?:[cm]?[jt]sx?|d\.ts)$/i;
+
+function toPosixPath(value) {
+  return value.replaceAll('\\', '/');
+}
+
+function normalizeRelPath(relPath) {
+  const posix = path.posix.normalize(toPosixPath(relPath)).replace(/\/+$/, '');
+  const stripped = posix.replace(/^\.\//, '');
+  return stripped === '' ? '.' : stripped;
+}
+
+function toRelPosix(baseDir, targetPath) {
+  const rel = path.relative(baseDir, targetPath);
+  return rel ? normalizeRelPath(rel) : '.';
+}
+
+function isInsideDir(parentDir, targetPath) {
+  const rel = path.relative(parentDir, targetPath);
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+function isPathInsideDir(relPath, relDir) {
+  const normPath = normalizeRelPath(relPath);
+  const normDir = normalizeRelPath(relDir);
+  if (normDir === '.') return true;
+  return normPath === normDir || normPath.startsWith(`${normDir}/`);
+}
+
+function hasBuildOutputSegment(relDir) {
+  const norm = normalizeRelPath(relDir);
+  if (norm === '.') return false;
+  return norm
+    .split('/')
+    .some((segment) => BUILD_OUTPUT_DIR_NAMES.has(segment.toLowerCase()));
+}
+
+function globToRegExpSource(glob) {
+  let out = '';
+  for (let i = 0; i < glob.length; i += 1) {
+    const ch = glob[i];
+    if (ch === '*') {
+      if (glob[i + 1] === '*') {
+        if (glob[i + 2] === '/') {
+          out += '(?:.*/)?';
+          i += 2;
+        } else {
+          out += '.*';
+          i += 1;
+        }
+      } else {
+        out += '[^/]*';
+      }
+    } else if (ch === '?') {
+      out += '[^/]';
+    } else if (ch === '\\' && i + 1 < glob.length) {
+      out += glob[i + 1].replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      i += 1;
+    } else if (ch === '[') {
+      const closeIdx = glob.indexOf(']', i + 1);
+      if (closeIdx > i + 1) {
+        let content = glob.slice(i + 1, closeIdx);
+        if (content.startsWith('!')) {
+          content = `^${content.slice(1)}`;
+        }
+        out += `[${content}]`;
+        i = closeIdx;
+      } else {
+        out += '\\[';
+      }
+    } else {
+      out += ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    }
+  }
+  return out;
+}
+
+function parseGitignore(content) {
+  const rules = [];
+  for (const rawLine of content.split(/\r?\n/)) {
+    let line = rawLine.replace(/(?<!\\)\s+$/, '');
+    if (line === '' || line.startsWith('#')) continue;
+
+    let negated = false;
+    if (line.startsWith('!')) {
+      negated = true;
+      line = line.slice(1);
+    } else if (line.startsWith('\\#') || line.startsWith('\\!')) {
+      line = line.slice(1);
+    }
+    if (line === '') continue;
+
+    const dirOnly = line.endsWith('/');
+    if (dirOnly) {
+      line = line.replace(/\/+$/, '');
+    }
+    if (line === '') continue;
+
+    const hasSlash = line.includes('/');
+    const anchored = hasSlash;
+    if (line.startsWith('/')) {
+      line = line.slice(1);
+    }
+    if (line === '') continue;
+
+    const patternSource = globToRegExpSource(line);
+    const regex = new RegExp(
+      anchored ? `^${patternSource}$` : `(?:^|/)${patternSource}$`,
+    );
+    rules.push({ negated, dirOnly, hasSlash, regex });
+  }
+  return rules;
+}
+
+async function readGitignoreRules(projectRoot) {
+  const gitignorePath = path.join(projectRoot, '.gitignore');
+  try {
+    const content = await fs.readFile(gitignorePath, 'utf-8');
+    return parseGitignore(content);
+  } catch {
+    return [];
+  }
+}
+
+function matchesGitignore(candidate, isDir, rules, options = {}) {
+  const { requireSlash = false } = options;
+  let ignored = false;
+  for (const rule of rules) {
+    if (rule.dirOnly && !isDir) continue;
+    if (requireSlash && !rule.hasSlash) continue;
+    if (rule.regex.test(candidate)) {
+      ignored = !rule.negated;
+    }
+  }
+  return ignored;
+}
+
+function isDirIgnoredByGitignore(relDir, rules) {
+  if (rules.length === 0) return false;
+  const norm = normalizeRelPath(relDir);
+  if (norm === '.') return false;
+
+  const segments = norm.split('/');
+  let prefix = '';
+  for (const segment of segments) {
+    prefix = prefix ? `${prefix}/${segment}` : segment;
+    if (matchesGitignore(prefix, true, rules)) {
+      return true;
     }
   }
 
-  const entries = await fs.readdir(cwd);
-  const tsconfigFiles = entries.filter(
-    (name) => name === 'tsconfig.json' || /^tsconfig\..+\.json$/.test(name),
-  );
-  const tsconfigs = {};
-  for (const file of tsconfigFiles) {
-    const parsed = await readJsonSafe(path.join(cwd, file), { jsonc: true });
-    tsconfigs[file] = parsed
-      ? {
-          include: parsed.include ?? null,
-          exclude: parsed.exclude ?? null,
-          types: parsed.compilerOptions?.types ?? null,
-          typeRoots: parsed.compilerOptions?.typeRoots ?? null,
+  // Catch slash-scoped wildcard rules such as `deploy/*` or `deploy/**`
+  // without letting bare patterns like `*.json` or `appsscript.json` match.
+  return matchesGitignore(`${norm}/__dgs_probe__`, false, rules, {
+    requireSlash: true,
+  });
+}
+
+function isBuildOutputDir(relDir, context) {
+  const norm = normalizeRelPath(relDir);
+  if (norm === '.') return false;
+  if (hasBuildOutputSegment(norm)) return true;
+  if (context.tsconfigOutDirs.some((outDir) => isPathInsideDir(norm, outDir))) {
+    return true;
+  }
+  if (isDirIgnoredByGitignore(norm, context.gitignoreRules)) return true;
+  return false;
+}
+
+function isBuildOutputPath(relFilePath, context) {
+  const dir = path.posix.dirname(normalizeRelPath(relFilePath));
+  return isBuildOutputDir(dir, context);
+}
+
+async function resolveRealPathSafe(targetPath) {
+  try {
+    return await fs.realpath(targetPath);
+  } catch {
+    return path.resolve(targetPath);
+  }
+}
+
+async function isManifestBuildOutput(
+  projectRoot,
+  realProjectRoot,
+  absManifestPath,
+  relManifestPath,
+  buildContext,
+) {
+  if (
+    isInsideDir(projectRoot, absManifestPath) &&
+    isBuildOutputPath(relManifestPath, buildContext)
+  ) {
+    return true;
+  }
+  const realManifestPath = await resolveRealPathSafe(absManifestPath);
+  if (isInsideDir(realProjectRoot, realManifestPath)) {
+    const realRelPath = toRelPosix(realProjectRoot, realManifestPath);
+    if (isBuildOutputPath(realRelPath, buildContext)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+async function isRegularFile(targetPath) {
+  try {
+    return (await fs.stat(targetPath)).isFile();
+  } catch {
+    return false;
+  }
+}
+
+async function scanAppsscriptFiles(projectRoot, rootDir) {
+  const found = new Set();
+
+  async function walk(absDir, depth) {
+    let entries;
+    try {
+      entries = await fs.readdir(absDir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+
+    for (const entry of entries) {
+      const fullPath = path.join(absDir, entry.name);
+      if (entry.name === 'appsscript.json' && !entry.isDirectory()) {
+        const isManifestFile =
+          entry.isFile() ||
+          (entry.isSymbolicLink() && (await isRegularFile(fullPath)));
+        if (isManifestFile) {
+          found.add(toRelPosix(projectRoot, fullPath));
         }
-      : { parseError: true };
+      } else if (
+        entry.isDirectory() &&
+        depth < MAX_SCAN_DEPTH &&
+        !SKIP_SCAN_DIRS.has(entry.name)
+      ) {
+        await walk(fullPath, depth + 1);
+      }
+    }
+  }
+
+  await walk(projectRoot, 0);
+
+  if (rootDir !== '.') {
+    const absRootManifest = path.resolve(
+      projectRoot,
+      rootDir,
+      'appsscript.json',
+    );
+    if (
+      isInsideDir(projectRoot, absRootManifest) &&
+      (await isRegularFile(absRootManifest))
+    ) {
+      found.add(toRelPosix(projectRoot, absRootManifest));
+    }
+  }
+
+  return Array.from(found);
+}
+
+function isTsconfigFileName(name) {
+  return name === 'tsconfig.json' || /^tsconfig\..+\.json$/.test(name);
+}
+
+async function resolveTsconfigOutDir(
+  absTsconfigPath,
+  parsed,
+  projectRoot,
+  visited = new Set(),
+) {
+  if (!parsed) return null;
+  const rawOutDir = parsed.compilerOptions?.outDir;
+  if (isNonEmptyString(rawOutDir)) {
+    const resolved = path.resolve(path.dirname(absTsconfigPath), rawOutDir);
+    if (!isInsideDir(projectRoot, resolved)) return null;
+    const rel = toRelPosix(projectRoot, resolved);
+    return rel === '.' ? null : rel;
+  }
+
+  const extendsValue = parsed.extends;
+  if (
+    isNonEmptyString(extendsValue) &&
+    (extendsValue.startsWith('./') || extendsValue.startsWith('../'))
+  ) {
+    const baseCandidate = path.resolve(
+      path.dirname(absTsconfigPath),
+      extendsValue,
+    );
+    const candidates = baseCandidate.endsWith('.json')
+      ? [baseCandidate]
+      : [
+          baseCandidate,
+          `${baseCandidate}.json`,
+          path.join(baseCandidate, 'tsconfig.json'),
+        ];
+    for (const candidate of candidates) {
+      if (visited.has(candidate) || !isInsideDir(projectRoot, candidate))
+        continue;
+      if (!(await exists(candidate))) continue;
+      visited.add(candidate);
+      const baseParsed = await readJsonSafe(candidate, { jsonc: true });
+      const inherited = await resolveTsconfigOutDir(
+        candidate,
+        baseParsed,
+        projectRoot,
+        visited,
+      );
+      if (inherited) return inherited;
+    }
+  }
+
+  return null;
+}
+
+function extractTsconfigScopeDirs(entryList, tsconfigRelDir) {
+  if (!Array.isArray(entryList)) return [];
+  const dirs = [];
+  for (const rawEntry of entryList) {
+    if (!isNonEmptyString(rawEntry)) continue;
+    const posixEntry = toPosixPath(rawEntry);
+    const globMatch = posixEntry.search(/[*?[]/);
+    let basePart;
+    if (globMatch >= 0) {
+      const beforeGlob = posixEntry.slice(0, globMatch);
+      const lastSlash = beforeGlob.lastIndexOf('/');
+      basePart = lastSlash >= 0 ? beforeGlob.slice(0, lastSlash) : '.';
+    } else if (SCRIPT_FILE_EXT_RE.test(posixEntry)) {
+      basePart = path.posix.dirname(posixEntry);
+    } else {
+      basePart = posixEntry;
+    }
+    const joined =
+      tsconfigRelDir === '.'
+        ? basePart
+        : path.posix.join(tsconfigRelDir, basePart);
+    const normalized = normalizeRelPath(joined);
+    if (normalized === '..' || normalized.startsWith('../')) continue;
+    dirs.push(normalized);
+  }
+  return dirs;
+}
+
+function isGasTsconfig(relPath, summary) {
+  const baseName = path.posix.basename(relPath).toLowerCase();
+  const relDir = path.posix.dirname(relPath).toLowerCase();
+  const types = Array.isArray(summary.types) ? summary.types : [];
+  if (types.includes('google-apps-script')) return true;
+  if (/^tsconfig\.(?:gas|server|backend)(?:\..+)?\.json$/.test(baseName)) {
+    return true;
+  }
+  if (
+    baseName === 'tsconfig.json' &&
+    /(?:^|\/)(?:server|gas|backend)(?:\/|$)/.test(relDir)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+async function discoverTsconfigs(projectRoot, appsscriptFiles, gitignoreRules) {
+  const queue = [];
+  const seen = new Set();
+  const tsconfigs = {};
+  const tsconfigMeta = [];
+
+  async function enqueueDir(absDir) {
+    let entries;
+    try {
+      entries = await fs.readdir(absDir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (entry.isFile() && isTsconfigFileName(entry.name)) {
+        const absPath = path.join(absDir, entry.name);
+        if (!isInsideDir(projectRoot, absPath)) continue;
+        const rel = toRelPosix(projectRoot, absPath);
+        if (!seen.has(rel)) {
+          seen.add(rel);
+          queue.push(absPath);
+        }
+      }
+    }
+  }
+
+  await enqueueDir(projectRoot);
+
+  const candidateDirs = new Set();
+  for (const relFile of appsscriptFiles) {
+    const relDir = path.posix.dirname(relFile);
+    if (relDir === '.') continue;
+    if (hasBuildOutputSegment(relDir)) continue;
+    if (isDirIgnoredByGitignore(relDir, gitignoreRules)) continue;
+    candidateDirs.add(relDir);
+  }
+  for (const relDir of candidateDirs) {
+    await enqueueDir(path.join(projectRoot, relDir));
+  }
+
+  while (queue.length > 0) {
+    const absPath = queue.shift();
+    const relPath = toRelPosix(projectRoot, absPath);
+    const relDir = path.posix.dirname(relPath);
+    const parsed = await readJsonSafe(absPath, { jsonc: true });
+
+    if (!parsed) {
+      tsconfigs[relPath] = { parseError: true };
+      continue;
+    }
+
+    const summary = {
+      include: parsed.include ?? null,
+      exclude: parsed.exclude ?? null,
+      types: parsed.compilerOptions?.types ?? null,
+      typeRoots: parsed.compilerOptions?.typeRoots ?? null,
+    };
+    tsconfigs[relPath] = summary;
+
+    const outDir = await resolveTsconfigOutDir(absPath, parsed, projectRoot);
+    const includeDirs = Array.isArray(parsed.include)
+      ? extractTsconfigScopeDirs(parsed.include, relDir)
+      : relDir === '.'
+        ? []
+        : [relDir];
+    const excludeDirs = Array.isArray(parsed.exclude)
+      ? extractTsconfigScopeDirs(
+          parsed.exclude.filter((entry) => {
+            if (!isNonEmptyString(entry)) return false;
+            const posix = toPosixPath(entry).replace(/\/+$/, '');
+            if (SCRIPT_FILE_EXT_RE.test(posix)) return false;
+            if (/[*?[]/.test(posix)) {
+              return /\/\*\*(?:\/\*)?$|\/\*$/.test(posix);
+            }
+            return true;
+          }),
+          relDir,
+        )
+      : [];
+
+    tsconfigMeta.push({
+      relPath,
+      outDir,
+      isGas: isGasTsconfig(relPath, summary),
+      includeDirs: includeDirs.filter((dir) => dir !== '.'),
+      excludeDirs: excludeDirs.filter((dir) => dir !== '.'),
+    });
+
+    if (Array.isArray(parsed.references)) {
+      for (const ref of parsed.references) {
+        if (!isNonEmptyString(ref?.path)) continue;
+        const refTarget = path.resolve(path.dirname(absPath), ref.path);
+        if (!isInsideDir(projectRoot, refTarget)) continue;
+        const refAbs = refTarget.endsWith('.json')
+          ? refTarget
+          : path.join(refTarget, 'tsconfig.json');
+        const refRel = toRelPosix(projectRoot, refAbs);
+        if (hasBuildOutputSegment(path.posix.dirname(refRel))) continue;
+        if (
+          !seen.has(refRel) &&
+          isInsideDir(projectRoot, refAbs) &&
+          (await exists(refAbs))
+        ) {
+          seen.add(refRel);
+          queue.push(refAbs);
+        }
+      }
+    }
+  }
+
+  const tsconfigOutDirs = Array.from(
+    new Set(tsconfigMeta.map((m) => m.outDir).filter(Boolean)),
+  );
+
+  return { tsconfigs, tsconfigMeta, tsconfigOutDirs };
+}
+
+function matchesGasTsconfigScope(relFilePath, tsconfigMeta) {
+  const manifestDir = path.posix.dirname(normalizeRelPath(relFilePath));
+  return tsconfigMeta.some((meta) => {
+    if (!meta.isGas) return false;
+    if (meta.includeDirs.length === 0) return false;
+    const included = meta.includeDirs.some((dir) =>
+      isPathInsideDir(manifestDir, dir),
+    );
+    if (!included) return false;
+    const excluded = meta.excludeDirs.some((dir) =>
+      isPathInsideDir(manifestDir, dir),
+    );
+    return !excluded;
+  });
+}
+
+function rankSourceCandidates(candidates, options) {
+  const { claspFound, rootDir, rootDirIsBuildOutput, tsconfigMeta } = options;
+
+  function score(relFilePath) {
+    const manifestDir = path.posix.dirname(normalizeRelPath(relFilePath));
+    const matchesNonBuildRootDir =
+      claspFound &&
+      !rootDirIsBuildOutput &&
+      relFilePath === normalizeRelPath(`${rootDir}/appsscript.json`);
+    const matchesGasTs = matchesGasTsconfigScope(relFilePath, tsconfigMeta);
+    const preferredIdx = PREFERRED_SOURCE_DIRS.indexOf(manifestDir);
+    const preferredRank =
+      preferredIdx >= 0 ? preferredIdx : PREFERRED_SOURCE_DIRS.length;
+    const depth = manifestDir === '.' ? 0 : manifestDir.split('/').length;
+
+    return {
+      tier: matchesNonBuildRootDir ? 0 : matchesGasTs ? 1 : 2,
+      preferredRank,
+      depth,
+      relFilePath,
+    };
+  }
+
+  return [...candidates].sort((a, b) => {
+    const sa = score(a);
+    const sb = score(b);
+    if (sa.tier !== sb.tier) return sa.tier - sb.tier;
+    if (sa.preferredRank !== sb.preferredRank) {
+      return sa.preferredRank - sb.preferredRank;
+    }
+    if (sa.depth !== sb.depth) return sa.depth - sb.depth;
+    if (sa.relFilePath < sb.relFilePath) return -1;
+    if (sa.relFilePath > sb.relFilePath) return 1;
+    return 0;
+  });
+}
+
+function matchesDeclarationPath(relPath, rules) {
+  const norm = normalizeRelPath(relPath);
+  const segments = norm.split('/');
+  const dirCandidates = segments
+    .slice(0, -1)
+    .map((_, i) => segments.slice(0, i + 1).join('/'));
+  let dirIgnored = false;
+  let fileIgnored = false;
+  for (const rule of rules) {
+    if (rule.dirOnly) {
+      if (dirCandidates.some((dir) => rule.regex.test(dir))) {
+        dirIgnored = !rule.negated;
+      }
+    } else if (rule.regex.test(norm)) {
+      fileIgnored = !rule.negated;
+    }
+  }
+  return dirIgnored || fileIgnored;
+}
+
+function doesClaspIgnoreDts(content) {
+  const rules = parseGitignore(content);
+  if (rules.length === 0) return false;
+  return matchesDeclarationPath('types/dgs/__dgs_probe__.d.ts', rules);
+}
+
+async function analyzeProject(projectRoot) {
+  const claspPath = path.join(projectRoot, '.clasp.json');
+  const claspResult = await readJsonDetailed(claspPath);
+  const claspConfig = isPlainObject(claspResult.data) ? claspResult.data : null;
+  const claspFound = claspResult.exists;
+  const claspParseError =
+    claspResult.parseError ||
+    (claspResult.exists && !isPlainObject(claspResult.data));
+  const rootDir = isNonEmptyString(claspConfig?.rootDir)
+    ? normalizeRelPath(claspConfig.rootDir)
+    : '.';
+
+  const gitignoreRules = await readGitignoreRules(projectRoot);
+  const appsscriptFiles = await scanAppsscriptFiles(projectRoot, rootDir);
+  const { tsconfigs, tsconfigMeta, tsconfigOutDirs } = await discoverTsconfigs(
+    projectRoot,
+    appsscriptFiles,
+    gitignoreRules,
+  );
+
+  const buildContext = {
+    gitignoreRules,
+    tsconfigOutDirs,
+  };
+  const rootDirIsBuildOutput = isBuildOutputDir(rootDir, buildContext);
+
+  const realProjectRoot = await resolveRealPathSafe(projectRoot);
+  const rawSourceCandidates = [];
+  const artifactPaths = [];
+  for (const relFilePath of appsscriptFiles) {
+    const absFilePath = path.join(projectRoot, relFilePath);
+    if (
+      await isManifestBuildOutput(
+        projectRoot,
+        realProjectRoot,
+        absFilePath,
+        relFilePath,
+        buildContext,
+      )
+    ) {
+      artifactPaths.push(relFilePath);
+    } else {
+      rawSourceCandidates.push(relFilePath);
+    }
+  }
+  artifactPaths.sort();
+
+  const sourceCandidates = rankSourceCandidates(rawSourceCandidates, {
+    claspFound: Boolean(claspConfig),
+    rootDir,
+    rootDirIsBuildOutput,
+    tsconfigMeta,
+  });
+
+  const appsscriptPath = sourceCandidates[0] ?? null;
+  const warnings = [];
+  if (claspParseError) {
+    warnings.push(
+      "Failed to parse '.clasp.json' as valid JSON. Fix syntax errors before running clasp commands.",
+    );
+  }
+  if (sourceCandidates.length === 0 && artifactPaths.length > 0) {
+    warnings.push(
+      `Only build output manifest(s) found (${artifactPaths.join(', ')}). Do not edit build artifacts directly; locate or create the canonical appsscript.json in a source directory (e.g. server/, src/, or public/).`,
+    );
+  } else if (sourceCandidates.length > 1) {
+    warnings.push(
+      `Multiple source appsscript.json candidates found (${sourceCandidates.join(', ')}). Selected '${appsscriptPath}'. Confirm this is the intended canonical manifest.`,
+    );
+  }
+  if (
+    claspConfig &&
+    rootDir !== '.' &&
+    !rootDirIsBuildOutput &&
+    appsscriptPath !== null &&
+    !isPathInsideDir(appsscriptPath, rootDir)
+  ) {
+    warnings.push(
+      `Selected manifest '${appsscriptPath}' is outside non-build clasp rootDir '${rootDir}'. Confirm your clasp layout before editing.`,
+    );
+  }
+
+  return {
+    claspFound,
+    claspConfig,
+    claspParseError,
+    rootDir,
+    rootDirIsBuildOutput,
+    buildContext,
+    appsscriptPath,
+    sourceCandidates,
+    artifactPaths,
+    tsconfigs,
+    warnings,
+  };
+}
+
+async function resolveProjectRootForManifest(absAppsscript, cwd) {
+  const startDir = path.dirname(absAppsscript);
+  let current = startDir;
+  let fallbackMarkerDir = null;
+
+  for (let i = 0; i < 6; i += 1) {
+    if (await exists(path.join(current, '.clasp.json'))) {
+      return current;
+    }
+    if (
+      !fallbackMarkerDir &&
+      ((await exists(path.join(current, 'package.json'))) ||
+        (await exists(path.join(current, '.git'))))
+    ) {
+      fallbackMarkerDir = current;
+    }
+    const parent = path.dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
+
+  if (fallbackMarkerDir) return fallbackMarkerDir;
+  if (isInsideDir(cwd, absAppsscript)) return cwd;
+
+  let fallback = startDir;
+  while (BUILD_OUTPUT_DIR_NAMES.has(path.basename(fallback).toLowerCase())) {
+    const parent = path.dirname(fallback);
+    if (parent === fallback) break;
+    fallback = parent;
+  }
+  return fallback;
+}
+
+async function cmdInspect(cwd) {
+  const analysis = await analyzeProject(cwd);
+  const appsscriptResult = analysis.appsscriptPath
+    ? await readJsonDetailed(path.join(cwd, analysis.appsscriptPath))
+    : null;
+  const appsscriptParseError = Boolean(
+    appsscriptResult &&
+      (appsscriptResult.parseError ||
+        (appsscriptResult.exists && !isPlainObject(appsscriptResult.data))),
+  );
+  const appsscriptConfig =
+    appsscriptResult && isPlainObject(appsscriptResult.data)
+      ? appsscriptResult.data
+      : null;
+
+  const warnings = [...analysis.warnings];
+  if (appsscriptParseError && analysis.appsscriptPath) {
+    warnings.push(
+      `Failed to parse '${analysis.appsscriptPath}' as valid JSON. Fix syntax errors before updating libraries.`,
+    );
   }
 
   const pkg = await readJsonSafe(path.join(cwd, 'package.json'));
@@ -202,34 +1016,138 @@ async function cmdInspect(cwd) {
   let ignoresDts = false;
   if (hasClaspIgnore) {
     const content = await fs.readFile(claspIgnorePath, 'utf-8');
-    ignoresDts = /\.d\.ts/m.test(content);
+    ignoresDts = doesClaspIgnoreDts(content);
   }
 
   const result = {
     cwd,
     clasp: {
-      found: Boolean(claspConfig),
-      rootDir,
+      found: analysis.claspFound,
+      rootDir: analysis.rootDir,
+      rootDirIsBuildOutput: analysis.rootDirIsBuildOutput,
+      ...(analysis.claspParseError ? { parseError: true } : {}),
     },
     appsscript: {
-      path: appsscriptPath,
-      libraries: appsscriptConfig?.dependencies?.libraries ?? [],
+      path: analysis.appsscriptPath,
+      sourceCandidates: analysis.sourceCandidates,
+      artifactPaths: analysis.artifactPaths,
+      libraries: Array.isArray(appsscriptConfig?.dependencies?.libraries)
+        ? appsscriptConfig.dependencies.libraries
+        : [],
+      ...(appsscriptParseError ? { parseError: true } : {}),
     },
-    tsconfigs,
+    tsconfigs: analysis.tsconfigs,
     hasGasTypes: '@types/google-apps-script' in allDeps,
     bundlers,
     claspIgnore: {
       found: hasClaspIgnore,
       ignoresDts,
     },
+    warnings,
   };
 
   console.log(JSON.stringify(result, null, 2));
 }
 
-async function cmdVersions(scriptId) {
-  if (!scriptId) {
+async function resolveLocalClaspBin(startDir) {
+  let current = path.resolve(startDir);
+  while (true) {
+    const pkgDir = path.join(current, 'node_modules', '@google', 'clasp');
+    const pkgPath = path.join(pkgDir, 'package.json');
+    const pkg = await readJsonSafe(pkgPath);
+    if (isPlainObject(pkg)) {
+      let binRel = null;
+      if (typeof pkg.bin === 'string') {
+        binRel = pkg.bin;
+      } else if (isPlainObject(pkg.bin)) {
+        binRel =
+          typeof pkg.bin.clasp === 'string'
+            ? pkg.bin.clasp
+            : (Object.values(pkg.bin).find((v) => typeof v === 'string') ??
+              null);
+      }
+      if (isNonEmptyString(binRel)) {
+        const resolved = path.resolve(pkgDir, binRel);
+        if (isInsideDir(pkgDir, resolved) && (await exists(resolved))) {
+          return resolved;
+        }
+      }
+    }
+    const parent = path.dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
+  return null;
+}
+
+function isCommandNotFoundError(err) {
+  if (!err || typeof err !== 'object') return false;
+  if ('code' in err) {
+    if (err.code === 'ENOENT' || err.code === 127 || err.code === 9009) {
+      return true;
+    }
+  }
+  const message =
+    'stderr' in err && typeof err.stderr === 'string'
+      ? err.stderr
+      : err instanceof Error
+        ? err.message
+        : String(err);
+  return /is not recognized as an internal or external command|command not found/i.test(
+    message,
+  );
+}
+
+async function runClaspVersions(tmpDir, cwd) {
+  const execOpts = { cwd: tmpDir, timeout: 20000 };
+  const localClaspBin = await resolveLocalClaspBin(cwd);
+  if (localClaspBin) {
+    return execFileAsync(
+      process.execPath,
+      [localClaspBin, 'versions', '--project', '.clasp.json'],
+      execOpts,
+    );
+  }
+
+  if (process.platform === 'win32') {
+    try {
+      return await execAsync('clasp versions --project .clasp.json', execOpts);
+    } catch (err) {
+      if (!isCommandNotFoundError(err)) throw err;
+      return execAsync(
+        'npx --no-install clasp versions --project .clasp.json',
+        execOpts,
+      );
+    }
+  }
+
+  try {
+    return await execFileAsync(
+      'clasp',
+      ['versions', '--project', '.clasp.json'],
+      execOpts,
+    );
+  } catch (err) {
+    if (!isCommandNotFoundError(err)) throw err;
+    return execFileAsync(
+      'npx',
+      ['--no-install', 'clasp', 'versions', '--project', '.clasp.json'],
+      execOpts,
+    );
+  }
+}
+
+async function cmdVersions(scriptId, cwd) {
+  if (!isNonEmptyString(scriptId)) {
     console.error(JSON.stringify({ error: 'Missing required <scriptId>' }));
+    process.exit(1);
+  }
+  if (!isValidScriptId(scriptId)) {
+    console.error(
+      JSON.stringify({
+        error: `Invalid <scriptId> '${scriptId}'. Must match /^[A-Za-z0-9_-]+$/.`,
+      }),
+    );
     process.exit(1);
   }
 
@@ -241,11 +1159,7 @@ async function cmdVersions(scriptId) {
       JSON.stringify({ scriptId }, null, 2),
       'utf-8',
     );
-    const { stdout } = await execFileAsync(
-      'npx',
-      ['--no-install', 'clasp', 'versions', '--project', tmpClaspPath],
-      { timeout: 20000, shell: true },
-    );
+    const { stdout } = await runClaspVersions(tmpDir, cwd);
     const lines = stdout.match(/\d+\s+-\s+.+/g) ?? [];
     const versions = lines
       .map((line) => {
@@ -277,8 +1191,23 @@ async function cmdVersions(scriptId) {
   }
 }
 
-async function cmdUpsertManifest(flags) {
-  const { appsscript, symbol, id, version, dev } = flags;
+function findDuplicateUserSymbol(libs) {
+  const seen = new Map();
+  for (const item of libs) {
+    if (!isPlainObject(item) || !isNonEmptyString(item.userSymbol)) continue;
+    const prevIds = seen.get(item.userSymbol);
+    if (prevIds) {
+      prevIds.push(item.libraryId ?? null);
+      return { userSymbol: item.userSymbol, libraryIds: prevIds };
+    }
+    seen.set(item.userSymbol, [item.libraryId ?? null]);
+  }
+  return null;
+}
+
+async function cmdUpsertManifest(flags, cwd) {
+  const { appsscript, symbol, id, version, dev, force } = flags;
+  const noDev = flags['no-dev'];
   if (
     !isNonEmptyString(appsscript) ||
     !isNonEmptyString(symbol) ||
@@ -293,47 +1222,153 @@ async function cmdUpsertManifest(flags) {
     );
     process.exit(1);
   }
+  if (!isValidUserSymbol(symbol)) {
+    console.error(
+      JSON.stringify({
+        error: `Invalid --symbol '${symbol}'. Must be a valid non-reserved JavaScript identifier.`,
+      }),
+    );
+    process.exit(1);
+  }
+  if (!isValidScriptId(id)) {
+    console.error(
+      JSON.stringify({
+        error: `Invalid --id '${id}'. Must match /^[A-Za-z0-9_-]+$/.`,
+      }),
+    );
+    process.exit(1);
+  }
+  if (!isValidVersion(version)) {
+    console.error(
+      JSON.stringify({
+        error: `Invalid --version '${version}'. Must be a non-negative integer string.`,
+      }),
+    );
+    process.exit(1);
+  }
 
-  const raw = await fs.readFile(appsscript, 'utf-8');
-  const config = JSON.parse(raw);
+  const enableDev = dev === true;
+  const disableDev = noDev === true;
+  if (enableDev && disableDev) {
+    console.error(
+      JSON.stringify({
+        error: 'Cannot specify both --dev and --no-dev.',
+      }),
+    );
+    process.exit(1);
+  }
 
-  if (!config.dependencies) config.dependencies = {};
+  const absAppsscript = path.resolve(cwd, appsscript);
+  const projectRoot = await resolveProjectRootForManifest(absAppsscript, cwd);
+  const realProjectRoot = await resolveRealPathSafe(projectRoot);
+  const relAppsscript = toRelPosix(projectRoot, absAppsscript);
+  const analysis = await analyzeProject(projectRoot);
+  const isForced = force === true;
+
+  if (
+    !isForced &&
+    (await isManifestBuildOutput(
+      projectRoot,
+      realProjectRoot,
+      absAppsscript,
+      relAppsscript,
+      analysis.buildContext,
+    ))
+  ) {
+    const canonicalPath = analysis.appsscriptPath;
+    const message = canonicalPath
+      ? `Refusing to modify build output manifest '${relAppsscript}'. Use canonical manifest '${canonicalPath}' instead, or pass --force to override.`
+      : `Refusing to modify build output manifest '${relAppsscript}'. No canonical source manifest was found; place appsscript.json in a source directory (e.g. server/, src/, or public/), or pass --force to override.`;
+    console.error(
+      JSON.stringify({
+        error: message,
+        appsscript: relAppsscript,
+        canonicalPath,
+        sourceCandidates: analysis.sourceCandidates,
+        hint: 'Pass --force only if you intentionally want to write to a build output directory.',
+      }),
+    );
+    process.exit(1);
+  }
+
+  const manifestResult = await readJsonDetailed(appsscript);
+  if (!manifestResult.exists) {
+    console.error(
+      JSON.stringify({ error: `Cannot read manifest '${appsscript}'.` }),
+    );
+    process.exit(1);
+  }
+  if (manifestResult.parseError || !isPlainObject(manifestResult.data)) {
+    console.error(
+      JSON.stringify({
+        error: `Failed to parse '${appsscript}' as a JSON object.`,
+      }),
+    );
+    process.exit(1);
+  }
+
+  const config = manifestResult.data;
+  if (!isPlainObject(config.dependencies)) config.dependencies = {};
   if (!Array.isArray(config.dependencies.libraries)) {
     config.dependencies.libraries = [];
   }
 
   const libs = config.dependencies.libraries;
-  const idx = libs.findIndex((item) => item.libraryId === id);
-
-  const entry = {
-    userSymbol: String(symbol),
-    version: String(version),
-    libraryId: String(id),
-    ...(dev ? { developmentMode: true } : {}),
-  };
+  const idx = libs.findIndex((item) => item?.libraryId === id);
 
   let action;
+  let entry;
+  const nextLibs = [...libs];
   if (idx >= 0) {
-    const prev = { ...libs[idx] };
-    delete prev.developmentMode;
-    libs[idx] = {
+    const prev = isPlainObject(libs[idx]) ? { ...libs[idx] } : {};
+    entry = {
       ...prev,
-      ...entry,
-      userSymbol: String(symbol),
-      version: String(version),
+      userSymbol: symbol,
+      version,
+      libraryId: id,
     };
+    if (enableDev) {
+      entry.developmentMode = true;
+    } else if (disableDev) {
+      delete entry.developmentMode;
+    }
+    nextLibs[idx] = entry;
     action = 'updated';
   } else {
-    libs.push(entry);
+    entry = {
+      userSymbol: symbol,
+      version,
+      libraryId: id,
+      ...(enableDev ? { developmentMode: true } : {}),
+    };
+    nextLibs.push(entry);
     action = 'added';
   }
 
+  const duplicate = findDuplicateUserSymbol(nextLibs);
+  if (duplicate) {
+    console.error(
+      JSON.stringify({
+        error: `Duplicate userSymbol '${duplicate.userSymbol}' detected across libraries (${duplicate.libraryIds.join(', ')}).`,
+        duplicate,
+      }),
+    );
+    process.exit(1);
+  }
+
+  config.dependencies.libraries = nextLibs;
   await fs.writeFile(
     appsscript,
     `${JSON.stringify(config, null, 2)}\n`,
     'utf-8',
   );
-  console.log(JSON.stringify({ action, appsscript, entry }, null, 2));
+  console.log(
+    JSON.stringify(
+      { action, appsscript, entry, ...(isForced ? { forced: true } : {}) },
+      null,
+      2,
+    ),
+  );
 }
 
 async function scanTypeDefinitions(typesDir) {
@@ -362,7 +1397,7 @@ async function scanTypeDefinitions(typesDir) {
 }
 
 async function cmdSyncGlobals(flags) {
-  const { appsscript } = flags;
+  const { appsscript, strict } = flags;
   const typesDir = flags['types-dir'];
   if (!isNonEmptyString(appsscript) || !isNonEmptyString(typesDir)) {
     console.error(
@@ -373,13 +1408,79 @@ async function cmdSyncGlobals(flags) {
     process.exit(1);
   }
 
-  const config = await readJsonSafe(appsscript);
-  if (!config) {
+  const manifestResult = await readJsonDetailed(appsscript);
+  if (!manifestResult.exists || manifestResult.parseError) {
     console.error(JSON.stringify({ error: `Cannot read ${appsscript}` }));
     process.exit(1);
   }
+  const config = manifestResult.data;
+  if (!isPlainObject(config)) {
+    console.error(
+      JSON.stringify({
+        error: `Manifest '${appsscript}' must be a JSON object.`,
+      }),
+    );
+    process.exit(1);
+  }
 
-  const libs = config.dependencies?.libraries ?? [];
+  const rawLibs = config.dependencies?.libraries;
+  if (rawLibs != null && !Array.isArray(rawLibs)) {
+    console.error(
+      JSON.stringify({
+        error: `Invalid dependencies.libraries in '${appsscript}': expected an array.`,
+      }),
+    );
+    process.exit(1);
+  }
+  const libs = rawLibs ?? [];
+
+  for (let i = 0; i < libs.length; i += 1) {
+    const lib = libs[i];
+    if (!isPlainObject(lib)) {
+      console.error(
+        JSON.stringify({
+          error: `Invalid library entry at index ${i} in '${appsscript}'.`,
+        }),
+      );
+      process.exit(1);
+    }
+    if (!isValidUserSymbol(lib.userSymbol)) {
+      console.error(
+        JSON.stringify({
+          error: `Invalid userSymbol '${String(lib.userSymbol)}' at index ${i}. Must be a valid non-reserved JavaScript identifier.`,
+        }),
+      );
+      process.exit(1);
+    }
+    if (!isValidScriptId(lib.libraryId)) {
+      console.error(
+        JSON.stringify({
+          error: `Invalid libraryId '${String(lib.libraryId)}' for '${lib.userSymbol}'. Must match /^[A-Za-z0-9_-]+$/.`,
+        }),
+      );
+      process.exit(1);
+    }
+    if (lib.version !== undefined && !isValidManifestVersion(lib.version)) {
+      console.error(
+        JSON.stringify({
+          error: `Invalid version '${String(lib.version)}' for '${lib.userSymbol}'. Must be a non-negative integer string.`,
+        }),
+      );
+      process.exit(1);
+    }
+  }
+
+  const duplicate = findDuplicateUserSymbol(libs);
+  if (duplicate) {
+    console.error(
+      JSON.stringify({
+        error: `Duplicate userSymbol '${duplicate.userSymbol}' detected across libraries (${duplicate.libraryIds.join(', ')}).`,
+        duplicate,
+      }),
+    );
+    process.exit(1);
+  }
+
   const definitions = await scanTypeDefinitions(typesDir);
 
   const bindings = [];
@@ -409,6 +1510,21 @@ async function cmdSyncGlobals(flags) {
     }
   }
 
+  if (strict === true && unmatched.length > 0) {
+    console.error(
+      JSON.stringify(
+        {
+          error: `Unmatched GAS libraries found in --strict mode: ${unmatched.map((u) => u.userSymbol).join(', ')}`,
+          bindings,
+          unmatched,
+        },
+        null,
+        2,
+      ),
+    );
+    process.exit(1);
+  }
+
   const lines = [
     '// Auto-generated by dgs from appsscript.json — do not edit manually.',
     '// Each GAS library is exposed as a global namespace matching its `userSymbol`.',
@@ -436,10 +1552,10 @@ async function main() {
       await cmdInspect(process.cwd());
       break;
     case 'versions':
-      await cmdVersions(positional[0]);
+      await cmdVersions(positional[0], process.cwd());
       break;
     case 'upsert-manifest':
-      await cmdUpsertManifest(flags);
+      await cmdUpsertManifest(flags, process.cwd());
       break;
     case 'sync-globals':
       await cmdSyncGlobals(flags);

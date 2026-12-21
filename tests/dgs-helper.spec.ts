@@ -53,10 +53,17 @@ describe('dgs-helper.mjs', () => {
     );
     const info = JSON.parse(stdout);
 
-    expect(info.clasp).toEqual({ found: true, rootDir: '.' });
+    expect(info.clasp).toEqual({
+      found: true,
+      rootDir: '.',
+      rootDirIsBuildOutput: false,
+    });
     expect(info.appsscript.path).toBe('appsscript.json');
+    expect(info.appsscript.sourceCandidates).toEqual(['appsscript.json']);
+    expect(info.appsscript.artifactPaths).toEqual([]);
     expect(info.bundlers).toEqual(['vite']);
     expect(info.hasGasTypes).toBe(true);
+    expect(info.warnings).toEqual([]);
   });
 
   it('upserts libraries in appsscript.json without clobbering existing fields', async () => {
@@ -251,7 +258,7 @@ describe('dgs-helper.mjs', () => {
     expect(info.tsconfigs['tsconfig.json']).toEqual({ parseError: true });
   });
 
-  it('clears developmentMode when upsert-manifest updates without --dev', async () => {
+  it('preserves developmentMode unless --dev or --no-dev is explicitly specified', async () => {
     const appsscriptPath = path.join(tmpDir, 'appsscript.json');
     await fs.writeFile(
       appsscriptPath,
@@ -285,14 +292,55 @@ describe('dgs-helper.mjs', () => {
       '43',
     ]);
 
-    const updated = JSON.parse(await fs.readFile(appsscriptPath, 'utf-8'));
-    expect(updated.dependencies.libraries).toEqual([
+    const preserved = JSON.parse(await fs.readFile(appsscriptPath, 'utf-8'));
+    expect(preserved.dependencies.libraries).toEqual([
+      {
+        userSymbol: 'OAuth2',
+        version: '43',
+        libraryId: '1B7FSrk5Zi6L1rSxxTDgDEUsPzlukDsi4KGuTMorsTQHhGBzBkMun4iDF',
+        developmentMode: true,
+      },
+    ]);
+
+    await execFileAsync(process.execPath, [
+      HELPER_PATH,
+      'upsert-manifest',
+      '--appsscript',
+      appsscriptPath,
+      '--symbol',
+      'OAuth2',
+      '--id',
+      '1B7FSrk5Zi6L1rSxxTDgDEUsPzlukDsi4KGuTMorsTQHhGBzBkMun4iDF',
+      '--version',
+      '43',
+      '--no-dev',
+    ]);
+
+    const cleared = JSON.parse(await fs.readFile(appsscriptPath, 'utf-8'));
+    expect(cleared.dependencies.libraries).toEqual([
       {
         userSymbol: 'OAuth2',
         version: '43',
         libraryId: '1B7FSrk5Zi6L1rSxxTDgDEUsPzlukDsi4KGuTMorsTQHhGBzBkMun4iDF',
       },
     ]);
+
+    await expect(
+      execFileAsync(process.execPath, [
+        HELPER_PATH,
+        'upsert-manifest',
+        '--appsscript',
+        appsscriptPath,
+        '--symbol',
+        'OAuth2',
+        '--id',
+        '1B7FSrk5Zi6L1rSxxTDgDEUsPzlukDsi4KGuTMorsTQHhGBzBkMun4iDF',
+        '--version',
+        '44',
+        '--dev',
+        '--no-dev',
+      ]),
+    ).rejects.toThrow();
   });
 
   it('does not override a conflicting libraryId via name fallback in sync-globals', async () => {
@@ -345,5 +393,706 @@ describe('dgs-helper.mjs', () => {
         libraryId: 'private-conflicting-script-id',
       },
     ]);
+  });
+
+  describe('canonical appsscript.json discovery and build output guardrails', () => {
+    async function writeJson(relPath: string, data: unknown) {
+      const fullPath = path.join(tmpDir, relPath);
+      await fs.mkdir(path.dirname(fullPath), { recursive: true });
+      await fs.writeFile(fullPath, JSON.stringify(data, null, 2));
+      return fullPath;
+    }
+
+    async function runInspect() {
+      const { stdout } = await execFileAsync(
+        process.execPath,
+        [HELPER_PATH, 'inspect'],
+        { cwd: tmpDir },
+      );
+      return JSON.parse(stdout);
+    }
+
+    it('finds server/appsscript.json when rootDir is dist and project is unbuilt', async () => {
+      await writeJson('.clasp.json', { scriptId: 'abc', rootDir: 'dist' });
+      await writeJson('server/appsscript.json', {
+        timeZone: 'Asia/Tokyo',
+        dependencies: {
+          libraries: [
+            { userSymbol: 'OAuth2', libraryId: 'oauth-id', version: '43' },
+          ],
+        },
+      });
+
+      const info = await runInspect();
+      expect(info.clasp).toEqual({
+        found: true,
+        rootDir: 'dist',
+        rootDirIsBuildOutput: true,
+      });
+      expect(info.appsscript.path).toBe('server/appsscript.json');
+      expect(info.appsscript.sourceCandidates).toEqual([
+        'server/appsscript.json',
+      ]);
+      expect(info.appsscript.artifactPaths).toEqual([]);
+      expect(info.appsscript.libraries).toEqual([
+        { userSymbol: 'OAuth2', libraryId: 'oauth-id', version: '43' },
+      ]);
+      expect(info.warnings).toEqual([]);
+    });
+
+    it('prefers server/appsscript.json over built dist/appsscript.json using POSIX paths', async () => {
+      await writeJson('.clasp.json', { scriptId: 'abc', rootDir: './dist' });
+      await writeJson('server/appsscript.json', {
+        timeZone: 'Asia/Tokyo',
+        dependencies: {
+          libraries: [
+            { userSymbol: 'Canonical', libraryId: 'canon-id', version: '2' },
+          ],
+        },
+      });
+      await writeJson('dist/appsscript.json', {
+        timeZone: 'Asia/Tokyo',
+        dependencies: {
+          libraries: [
+            { userSymbol: 'Stale', libraryId: 'stale-id', version: '1' },
+          ],
+        },
+      });
+
+      const info = await runInspect();
+      expect(info.clasp).toEqual({
+        found: true,
+        rootDir: 'dist',
+        rootDirIsBuildOutput: true,
+      });
+      expect(info.appsscript.path).toBe('server/appsscript.json');
+      expect(info.appsscript.sourceCandidates).toEqual([
+        'server/appsscript.json',
+      ]);
+      expect(info.appsscript.artifactPaths).toEqual(['dist/appsscript.json']);
+      expect(info.appsscript.libraries).toEqual([
+        { userSymbol: 'Canonical', libraryId: 'canon-id', version: '2' },
+      ]);
+    });
+
+    it('finds src/appsscript.json, public/appsscript.json, and root appsscript.json when rootDir is dist', async () => {
+      for (const rel of [
+        'src/appsscript.json',
+        'public/appsscript.json',
+        'appsscript.json',
+      ]) {
+        const subDir = await fs.mkdtemp(
+          path.join(os.tmpdir(), 'dgs-helper-layout-'),
+        );
+        try {
+          await fs.writeFile(
+            path.join(subDir, '.clasp.json'),
+            JSON.stringify({ scriptId: 'abc', rootDir: 'dist' }),
+          );
+          const manifestAbs = path.join(subDir, rel);
+          await fs.mkdir(path.dirname(manifestAbs), { recursive: true });
+          await fs.writeFile(
+            manifestAbs,
+            JSON.stringify({ timeZone: 'Asia/Tokyo' }),
+          );
+          await fs.mkdir(path.join(subDir, 'dist'), { recursive: true });
+          await fs.writeFile(
+            path.join(subDir, 'dist', 'appsscript.json'),
+            JSON.stringify({ timeZone: 'UTC' }),
+          );
+
+          const { stdout } = await execFileAsync(
+            process.execPath,
+            [HELPER_PATH, 'inspect'],
+            { cwd: subDir },
+          );
+          const info = JSON.parse(stdout);
+          expect(info.appsscript.path).toBe(rel);
+          expect(info.appsscript.artifactPaths).toEqual([
+            'dist/appsscript.json',
+          ]);
+        } finally {
+          await fs.rm(subDir, { recursive: true, force: true });
+        }
+      }
+    });
+
+    it('prioritizes non-build clasp rootDir over other source directories', async () => {
+      await writeJson('.clasp.json', { scriptId: 'abc', rootDir: './gas' });
+      await writeJson('server/appsscript.json', { timeZone: 'UTC' });
+      await writeJson('gas/appsscript.json', { timeZone: 'Asia/Tokyo' });
+
+      const info = await runInspect();
+      expect(info.clasp).toEqual({
+        found: true,
+        rootDir: 'gas',
+        rootDirIsBuildOutput: false,
+      });
+      expect(info.appsscript.path).toBe('gas/appsscript.json');
+      expect(info.appsscript.sourceCandidates).toEqual([
+        'gas/appsscript.json',
+        'server/appsscript.json',
+      ]);
+      expect(info.warnings).toHaveLength(1);
+    });
+
+    it('prioritizes root appsscript.json when clasp rootDir is "."', async () => {
+      await writeJson('.clasp.json', { scriptId: 'abc', rootDir: '.' });
+      await writeJson('appsscript.json', {
+        timeZone: 'Asia/Tokyo',
+        dependencies: {
+          libraries: [
+            { userSymbol: 'RootLib', libraryId: 'root-id', version: '1' },
+          ],
+        },
+      });
+      await writeJson('server/appsscript.json', { timeZone: 'UTC' });
+
+      const info = await runInspect();
+      expect(info.clasp).toEqual({
+        found: true,
+        rootDir: '.',
+        rootDirIsBuildOutput: false,
+      });
+      expect(info.appsscript.path).toBe('appsscript.json');
+      expect(info.appsscript.sourceCandidates).toEqual([
+        'appsscript.json',
+        'server/appsscript.json',
+      ]);
+      expect(info.appsscript.libraries).toEqual([
+        { userSymbol: 'RootLib', libraryId: 'root-id', version: '1' },
+      ]);
+    });
+
+    it('discovers readable symlinked appsscript.json in rootDir "."', async (ctx) => {
+      await writeJson('.clasp.json', { scriptId: 'abc', rootDir: '.' });
+      const targetPath = await writeJson('canonical.json', {
+        timeZone: 'Asia/Tokyo',
+        dependencies: {
+          libraries: [
+            { userSymbol: 'LinkedLib', libraryId: 'linked-id', version: '2' },
+          ],
+        },
+      });
+      const linkPath = path.join(tmpDir, 'appsscript.json');
+      try {
+        await fs.symlink(targetPath, linkPath, 'file');
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'EPERM') {
+          ctx.skip();
+          return;
+        }
+        throw err;
+      }
+
+      const info = await runInspect();
+      expect(info.appsscript.path).toBe('appsscript.json');
+      expect(info.appsscript.libraries).toEqual([
+        { userSymbol: 'LinkedLib', libraryId: 'linked-id', version: '2' },
+      ]);
+    });
+
+    it('classifies symlink pointing to build output manifest as artifact and blocks upsert-manifest', async (ctx) => {
+      await writeJson('.clasp.json', { scriptId: 'abc', rootDir: '.' });
+      const distManifest = await writeJson('dist/appsscript.json', {
+        timeZone: 'Asia/Tokyo',
+      });
+      const linkPath = path.join(tmpDir, 'appsscript.json');
+      try {
+        await fs.symlink(distManifest, linkPath, 'file');
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'EPERM') {
+          ctx.skip();
+          return;
+        }
+        throw err;
+      }
+
+      const info = await runInspect();
+      expect(info.appsscript.path).toBeNull();
+      expect(info.appsscript.sourceCandidates).toEqual([]);
+      expect(info.appsscript.artifactPaths).toEqual([
+        'appsscript.json',
+        'dist/appsscript.json',
+      ]);
+
+      await expect(
+        execFileAsync(process.execPath, [
+          HELPER_PATH,
+          'upsert-manifest',
+          '--appsscript',
+          linkPath,
+          '--symbol',
+          'OAuth2',
+          '--id',
+          '1B7FSrk5Zi6L1rSxxTDgDEUsPzlukDsi4KGuTMorsTQHhGBzBkMun4iDF',
+          '--version',
+          '43',
+        ]),
+      ).rejects.toThrow();
+    });
+
+    it('returns null and warns when only build output manifest exists', async () => {
+      await writeJson('.clasp.json', { scriptId: 'abc', rootDir: 'dist' });
+      await writeJson('dist/appsscript.json', { timeZone: 'Asia/Tokyo' });
+
+      const info = await runInspect();
+      expect(info.clasp.rootDirIsBuildOutput).toBe(true);
+      expect(info.appsscript.path).toBeNull();
+      expect(info.appsscript.sourceCandidates).toEqual([]);
+      expect(info.appsscript.artifactPaths).toEqual(['dist/appsscript.json']);
+      expect(info.warnings[0]).toContain('dist/appsscript.json');
+    });
+
+    it('detects custom build output dirs via .gitignore and tsconfig outDir', async () => {
+      await writeJson('.clasp.json', {
+        scriptId: 'abc',
+        rootDir: 'deploy-bundle',
+      });
+      await fs.writeFile(
+        path.join(tmpDir, '.gitignore'),
+        'node_modules/\ndeploy-bundle/*\n*.json\n',
+      );
+      await writeJson('server/appsscript.json', { timeZone: 'Asia/Tokyo' });
+      await writeJson('deploy-bundle/appsscript.json', { timeZone: 'UTC' });
+      await writeJson('ts-out/appsscript.json', { timeZone: 'UTC' });
+      await writeJson('tsconfig.json', {
+        compilerOptions: {
+          outDir: './ts-out',
+        },
+      });
+
+      const info = await runInspect();
+      expect(info.clasp.rootDirIsBuildOutput).toBe(true);
+      expect(info.appsscript.path).toBe('server/appsscript.json');
+      expect(info.appsscript.artifactPaths).toEqual([
+        'deploy-bundle/appsscript.json',
+        'ts-out/appsscript.json',
+      ]);
+    });
+
+    it('prioritizes source manifest inside GAS tsconfig scope and discovers referenced/subdir tsconfigs', async () => {
+      await writeJson('.clasp.json', { scriptId: 'abc', rootDir: 'dist' });
+      await writeJson('tsconfig.json', {
+        files: [],
+        references: [{ path: './tsconfig.gas.json' }],
+      });
+      await writeJson('tsconfig.gas.json', {
+        compilerOptions: { types: ['google-apps-script'], outDir: './dist' },
+        include: ['src/gas/**/*.ts'],
+        exclude: ['**/*.spec.*'],
+      });
+      await writeJson('src/gas/tsconfig.json', {
+        compilerOptions: { types: ['google-apps-script'] },
+      });
+      await writeJson('public/appsscript.json', { timeZone: 'UTC' });
+      await writeJson('src/gas/appsscript.json', { timeZone: 'Asia/Tokyo' });
+
+      const info = await runInspect();
+      expect(info.appsscript.path).toBe('src/gas/appsscript.json');
+      expect(Object.keys(info.tsconfigs).sort()).toEqual([
+        'src/gas/tsconfig.json',
+        'tsconfig.gas.json',
+        'tsconfig.json',
+      ]);
+    });
+
+    it('does not flag gitignored root appsscript.json or allowlisted src/ as build output', async () => {
+      await writeJson('.clasp.json', { scriptId: 'abc', rootDir: 'src' });
+      await fs.writeFile(
+        path.join(tmpDir, '.gitignore'),
+        '/*\n!/src/\n!appsscript.json\n',
+      );
+      await writeJson('src/appsscript.json', { timeZone: 'Asia/Tokyo' });
+
+      const info = await runInspect();
+      expect(info.clasp.rootDirIsBuildOutput).toBe(false);
+      expect(info.appsscript.path).toBe('src/appsscript.json');
+      expect(info.appsscript.artifactPaths).toEqual([]);
+    });
+
+    it('refuses upsert-manifest on build output manifest and allows override with --force', async () => {
+      await writeJson('.clasp.json', { scriptId: 'abc', rootDir: 'dist' });
+      await writeJson('server/appsscript.json', { timeZone: 'Asia/Tokyo' });
+      const distManifest = await writeJson('dist/appsscript.json', {
+        timeZone: 'Asia/Tokyo',
+      });
+      const initialDist = await fs.readFile(distManifest, 'utf-8');
+
+      let capturedStderr = '';
+      try {
+        await execFileAsync(process.execPath, [
+          HELPER_PATH,
+          'upsert-manifest',
+          '--appsscript',
+          distManifest,
+          '--symbol',
+          'OAuth2',
+          '--id',
+          '1B7FSrk5Zi6L1rSxxTDgDEUsPzlukDsi4KGuTMorsTQHhGBzBkMun4iDF',
+          '--version',
+          '43',
+        ]);
+        expect.fail('Expected upsert-manifest to reject build output path');
+      } catch (err) {
+        capturedStderr = (err as { stderr: string }).stderr;
+      }
+
+      const payload = JSON.parse(capturedStderr);
+      expect(payload.canonicalPath).toBe('server/appsscript.json');
+      expect(await fs.readFile(distManifest, 'utf-8')).toBe(initialDist);
+
+      const { stdout } = await execFileAsync(process.execPath, [
+        HELPER_PATH,
+        'upsert-manifest',
+        '--appsscript',
+        distManifest,
+        '--symbol',
+        'OAuth2',
+        '--id',
+        '1B7FSrk5Zi6L1rSxxTDgDEUsPzlukDsi4KGuTMorsTQHhGBzBkMun4iDF',
+        '--version',
+        '43',
+        '--force',
+      ]);
+      const forcedResult = JSON.parse(stdout);
+      expect(forcedResult.forced).toBe(true);
+      const updated = JSON.parse(await fs.readFile(distManifest, 'utf-8'));
+      expect(updated.dependencies.libraries).toHaveLength(1);
+    });
+  });
+
+  describe('versions, input validation, strict sync, and inspect accuracy', () => {
+    it('executes local clasp bin safely in paths with spaces without DEP0190', async () => {
+      const spacedProjectDir = path.join(tmpDir, 'project with spaces');
+      const claspPkgDir = path.join(
+        spacedProjectDir,
+        'node_modules',
+        '@google',
+        'clasp',
+      );
+      await fs.mkdir(claspPkgDir, { recursive: true });
+      await fs.writeFile(
+        path.join(claspPkgDir, 'package.json'),
+        JSON.stringify({
+          name: '@google/clasp',
+          bin: { clasp: './cli.mjs' },
+        }),
+      );
+      await fs.writeFile(
+        path.join(claspPkgDir, 'cli.mjs'),
+        `import fs from 'node:fs';
+const args = process.argv.slice(2);
+const projIdx = args.indexOf('--project');
+if (args[0] !== 'versions' || projIdx < 0 || !fs.existsSync(args[projIdx + 1])) {
+  console.error('invalid args', args);
+  process.exit(1);
+}
+console.log('10 - Tenth\\n2 - Second\\n1 - Initial');
+`,
+      );
+
+      const { stdout, stderr } = await execFileAsync(
+        process.execPath,
+        [HELPER_PATH, 'versions', 'valid_Script-Id123'],
+        { cwd: spacedProjectDir },
+      );
+
+      expect(stderr).not.toContain('DEP0190');
+      expect(JSON.parse(stdout)).toEqual({
+        scriptId: 'valid_Script-Id123',
+        latest: { version: '10', description: 'Tenth' },
+        versions: [
+          { version: '1', description: 'Initial' },
+          { version: '2', description: 'Second' },
+          { version: '10', description: 'Tenth' },
+        ],
+      });
+    });
+
+    it('rejects invalid scriptId in versions command', async () => {
+      await expect(
+        execFileAsync(process.execPath, [
+          HELPER_PATH,
+          'versions',
+          'bad id; echo pwn',
+        ]),
+      ).rejects.toThrow();
+    });
+
+    it('rejects invalid symbols, IDs, versions, and duplicate userSymbols in upsert-manifest', async () => {
+      const appsscriptPath = path.join(tmpDir, 'appsscript.json');
+      const initial = JSON.stringify({
+        timeZone: 'Asia/Tokyo',
+        dependencies: {
+          libraries: [
+            { userSymbol: 'OAuth2', libraryId: 'existing-id-1', version: '42' },
+          ],
+        },
+      });
+      await fs.writeFile(appsscriptPath, initial);
+
+      const invalidCases = [
+        [
+          '--symbol',
+          'Foo; declare const Hack: any',
+          '--id',
+          'id-2',
+          '--version',
+          '1',
+        ],
+        ['--symbol', 'bad symbol', '--id', 'id-2', '--version', '1'],
+        ['--symbol', '123abc', '--id', 'id-2', '--version', '1'],
+        ['--symbol', 'class', '--id', 'id-2', '--version', '1'],
+        ['--symbol', 'GoodName', '--id', 'bad id', '--version', '1'],
+        ['--symbol', 'GoodName', '--id', 'id-2', '--version', 'abc'],
+        ['--symbol', 'GoodName', '--id', 'id-2', '--version', '-1'],
+        ['--symbol', 'OAuth2', '--id', 'different-id-2', '--version', '1'],
+      ];
+
+      for (const extraArgs of invalidCases) {
+        await expect(
+          execFileAsync(process.execPath, [
+            HELPER_PATH,
+            'upsert-manifest',
+            '--appsscript',
+            appsscriptPath,
+            ...extraArgs,
+          ]),
+        ).rejects.toThrow();
+      }
+
+      expect(await fs.readFile(appsscriptPath, 'utf-8')).toBe(initial);
+    });
+
+    it('rejects invalid entries and duplicate userSymbols in sync-globals without writing globals.d.ts', async () => {
+      const typesDir = path.join(tmpDir, 'types', 'dgs');
+      const appsscriptPath = path.join(tmpDir, 'appsscript.json');
+      const invalidManifests = [
+        {
+          dependencies: {
+            libraries: [
+              {
+                userSymbol: 'Bad; declare const Inject: unknown',
+                libraryId: 'lib-1',
+                version: '1',
+              },
+            ],
+          },
+        },
+        {
+          dependencies: {
+            libraries: [
+              { userSymbol: 'default', libraryId: 'lib-1', version: '1' },
+            ],
+          },
+        },
+        {
+          dependencies: {
+            libraries: [
+              { userSymbol: 'ValidLib', libraryId: 'bad id', version: '1' },
+            ],
+          },
+        },
+        {
+          dependencies: {
+            libraries: [
+              { userSymbol: 'ValidLib', libraryId: 'lib-1', version: 'v1' },
+            ],
+          },
+        },
+        {
+          dependencies: {
+            libraries: [
+              { userSymbol: 'DupLib', libraryId: 'lib-1', version: '1' },
+              { userSymbol: 'DupLib', libraryId: 'lib-2', version: '2' },
+            ],
+          },
+        },
+      ];
+
+      for (const manifest of invalidManifests) {
+        await fs.writeFile(appsscriptPath, JSON.stringify(manifest));
+        await expect(
+          execFileAsync(process.execPath, [
+            HELPER_PATH,
+            'sync-globals',
+            '--appsscript',
+            appsscriptPath,
+            '--types-dir',
+            typesDir,
+          ]),
+        ).rejects.toThrow();
+      }
+
+      await expect(
+        fs.access(path.join(typesDir, 'globals.d.ts')),
+      ).rejects.toThrow();
+    });
+
+    it('supports --strict in sync-globals without changing default exit 0 behavior', async () => {
+      const typesDir = path.join(tmpDir, 'types', 'dgs');
+      const appsscriptPath = path.join(tmpDir, 'appsscript.json');
+      await fs.mkdir(typesDir, { recursive: true });
+      await fs.writeFile(
+        path.join(typesDir, 'oauth2.d.ts'),
+        `declare namespace GoogleAppsScript {
+  namespace Libraries {
+    /** @scriptId oauth-id-1 */
+    namespace OAuth2 {}
+  }
+}
+`,
+      );
+      await fs.writeFile(
+        appsscriptPath,
+        JSON.stringify({
+          dependencies: {
+            libraries: [
+              { userSymbol: 'OAuth2', libraryId: 'oauth-id-1', version: '43' },
+              { userSymbol: 'Missing', libraryId: 'missing-id', version: '1' },
+            ],
+          },
+        }),
+      );
+
+      // Default mode succeeds (exit 0) and writes matched bindings.
+      const defaultRun = await execFileAsync(process.execPath, [
+        HELPER_PATH,
+        'sync-globals',
+        '--appsscript',
+        appsscriptPath,
+        '--types-dir',
+        typesDir,
+      ]);
+      expect(JSON.parse(defaultRun.stdout).unmatched).toHaveLength(1);
+      await fs.unlink(path.join(typesDir, 'globals.d.ts'));
+
+      // Strict mode fails (exit 1) and does not write globals.d.ts.
+      await expect(
+        execFileAsync(process.execPath, [
+          HELPER_PATH,
+          'sync-globals',
+          '--appsscript',
+          appsscriptPath,
+          '--types-dir',
+          typesDir,
+          '--strict',
+        ]),
+      ).rejects.toThrow();
+      await expect(
+        fs.access(path.join(typesDir, 'globals.d.ts')),
+      ).rejects.toThrow();
+
+      // Strict mode succeeds when all libraries match.
+      await fs.writeFile(
+        appsscriptPath,
+        JSON.stringify({
+          dependencies: {
+            libraries: [
+              { userSymbol: 'OAuth2', libraryId: 'oauth-id-1', version: '43' },
+            ],
+          },
+        }),
+      );
+      const strictOk = await execFileAsync(process.execPath, [
+        HELPER_PATH,
+        'sync-globals',
+        '--appsscript',
+        appsscriptPath,
+        '--types-dir',
+        typesDir,
+        '--strict',
+      ]);
+      expect(JSON.parse(strictOk.stdout).unmatched).toEqual([]);
+      const generated = await fs.readFile(
+        path.join(typesDir, 'globals.d.ts'),
+        'utf-8',
+      );
+      expect(generated).toContain(
+        'declare const OAuth2: typeof GoogleAppsScript.Libraries.OAuth2;',
+      );
+    });
+
+    it('reports parseError for malformed .clasp.json and appsscript.json in inspect', async () => {
+      await fs.writeFile(path.join(tmpDir, '.clasp.json'), '{ invalid json');
+      await fs.writeFile(path.join(tmpDir, 'appsscript.json'), '{ broken');
+
+      const { stdout } = await execFileAsync(
+        process.execPath,
+        [HELPER_PATH, 'inspect'],
+        { cwd: tmpDir },
+      );
+      const info = JSON.parse(stdout);
+      expect(info.clasp.found).toBe(true);
+      expect(info.clasp.parseError).toBe(true);
+      expect(info.appsscript.path).toBe('appsscript.json');
+      expect(info.appsscript.parseError).toBe(true);
+      expect(info.warnings.length).toBeGreaterThanOrEqual(2);
+    });
+
+    it('ignores a directory named appsscript.json at configured rootDir and discovers nested manifests', async () => {
+      await fs.writeFile(
+        path.join(tmpDir, '.clasp.json'),
+        JSON.stringify({ scriptId: 'abc', rootDir: 'server' }),
+      );
+      const nestedManifest = path.join(
+        tmpDir,
+        'server',
+        'appsscript.json',
+        'appsscript.json',
+      );
+      await fs.mkdir(path.dirname(nestedManifest), { recursive: true });
+      await fs.writeFile(
+        nestedManifest,
+        JSON.stringify({ timeZone: 'Asia/Tokyo' }),
+      );
+
+      const { stdout } = await execFileAsync(
+        process.execPath,
+        [HELPER_PATH, 'inspect'],
+        { cwd: tmpDir },
+      );
+      const info = JSON.parse(stdout);
+      expect(info.appsscript.path).toBe(
+        'server/appsscript.json/appsscript.json',
+      );
+      expect(info.appsscript.sourceCandidates).toEqual([
+        'server/appsscript.json/appsscript.json',
+      ]);
+    });
+
+    it('evaluates .claspignore comments, negations, and allowlists for ignoresDts', async () => {
+      const cases = [
+        { content: '# **/*.d.ts\n', expected: false },
+        { content: '**/*.d.ts\n!**/*.d.ts\n', expected: false },
+        { content: '**/*.d.ts\n!types/dgs/**/*.d.ts\n', expected: false },
+        { content: 'types/**\n!types/dgs/**/*.d.ts\n', expected: false },
+        {
+          content: '**/**\n!types/\n!types/dgs/\n!types/dgs/**/*.d.ts\n',
+          expected: false,
+        },
+        { content: '*.d.ts\n', expected: true },
+        { content: 'types/\n', expected: true },
+        { content: 'types/\n!types/\n', expected: false },
+        { content: 'types/dgs/\n', expected: true },
+        { content: '**/*.d.ts\n!types/\n', expected: true },
+        { content: '**/**\n!**/*.js\n', expected: true },
+      ];
+
+      for (const testCase of cases) {
+        await fs.writeFile(path.join(tmpDir, '.claspignore'), testCase.content);
+        const { stdout } = await execFileAsync(
+          process.execPath,
+          [HELPER_PATH, 'inspect'],
+          { cwd: tmpDir },
+        );
+        const info = JSON.parse(stdout);
+        expect(info.claspIgnore, testCase.content).toEqual({
+          found: true,
+          ignoresDts: testCase.expected,
+        });
+      }
+    });
   });
 });

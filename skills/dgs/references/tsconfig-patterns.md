@@ -43,6 +43,7 @@ project/
 ```
 
 - Always scope `types/dgs/` to the **server-side** `tsconfig` so frontend code cannot accidentally reference GAS-only globals like `OAuth2`.
+- When `.clasp.json` points `rootDir` at a build output directory (e.g., `./dist`), keep `appsscript.json` in a source directory such as `server/appsscript.json`, `src/appsscript.json`, or `public/appsscript.json` (copied into `dist/` during build) — never edit `dist/appsscript.json` directly.
 
 ## `.claspignore` Safety Check
 

@@ -1,5 +1,4 @@
 ---
-
 name: dgs
 description: Manage Google Apps Script (GAS) external libraries and TypeScript global namespace type definitions (.d.ts) in clasp projects. Use when adding or updating GAS libraries in appsscript.json, fixing "Cannot find name '<Library>'" TypeScript errors for GAS libraries (such as OAuth2, FirestoreApp, Cheerio, ImgApp, BetterLog, Parser, SlackApp, ChatWorkClient, SpreadSheetsSQL), or generating .d.ts files for public or private GAS libraries.
 compatibility: Requires login to `@google/clasp`
@@ -7,7 +6,7 @@ license: MIT
 allowed-tools: "Read, Write, Edit, Bash"
 metadata:
   author: ciderjs/luth
-  version: 0.2.0
+  version: 0.2.1
 ---
 
 # dgs — GAS Library & TypeScript Global Namespace Manager
@@ -17,7 +16,7 @@ Manage external Google Apps Script (GAS) libraries in `appsscript.json` and wire
 ## Core Principles
 
 1. **Never guess a `scriptId` or version number**: Always look up verified IDs in `references/known-libraries.json` or ask the user for private/unlisted `scriptId`s. Fetch versions with `scripts/dgs-helper.mjs versions`.
-2. **Bundler-first guardrail**: Before adding a general-purpose JS utility (`dayjs`, `lodash`, `Underscore`) as a GAS library, check if the project uses a bundler (Vite, esbuild, Rollup, Rolldown). If `preferNpmWhenBundled: true` and a bundler is present, recommend installing via `npm` instead (newer versions, official types, tree-shaking, no GAS library startup overhead). Proceed with GAS library setup if the user still wants it or if the library is GAS-native / private.
+2. **Bundler-first guardrail**: Before adding a general-purpose JS utility (`dayjs`, `lodash`, `Underscore`) as a GAS library, check if the project uses a bundler (Vite, esbuild, Rollup, Rolldown, webpack). If `preferNpmWhenBundled: true` and a bundler is present, recommend installing via `npm` instead (newer versions, official types, tree-shaking, no GAS library startup overhead). Proceed with GAS library setup if the user still wants it or if the library is GAS-native / private.
 3. **2-layer global namespace separation**:
    - **Layer 1 (`types/dgs/<id>.d.ts`)**: Pure ambient definition under `declare namespace GoogleAppsScript.Libraries.<CanonicalName>`. **Zero** top-level `import` or `export` statements.
    - **Layer 2 (`types/dgs/globals.d.ts`)**: Auto-generated from `appsscript.json` `dependencies.libraries` via `scripts/dgs-helper.mjs sync-globals`, binding each configured `userSymbol` to its `GoogleAppsScript.Libraries.<CanonicalName>`.
@@ -35,11 +34,14 @@ node <skill_dir>/scripts/dgs-helper.mjs inspect
 
 This reports:
 
-- `.clasp.json` and resolved `rootDir` (defaults to `.` if omitted)
-- `appsscript.json` path and existing `dependencies.libraries`
-- `tsconfig.json` / `tsconfig.*.json` paths and `include` / `types` settings
-- Detected bundlers (`vite`, `rolldown`, `rollup`, `esbuild`)
+- `.clasp.json`, normalized `rootDir` (defaults to `.` if omitted), and `rootDirIsBuildOutput` (whether `rootDir` is a build output dir such as `dist`/`build`, `.gitignore`d, or a `tsconfig` `outDir`)
+- `appsscript.path` (selected canonical manifest, or `null` if only build artifacts exist), `appsscript.sourceCandidates`, `appsscript.artifactPaths`, and existing `dependencies.libraries`
+- `tsconfig.json` / `tsconfig.*.json` paths (including `references` and source manifest subdirectories) and `include` / `types` settings
+- Detected bundlers (`vite`, `rolldown`, `rollup`, `esbuild`, `webpack`)
 - `.claspignore` presence
+- `warnings` (for example, when only build output manifests exist or multiple source candidates are detected)
+
+Never edit a manifest listed in `appsscript.artifactPaths` (such as `dist/appsscript.json`). If `appsscript.path` is `null` or `warnings` lists multiple source candidates, locate or confirm the canonical manifest in a source directory (e.g., `server/`, `src/`, or `public/`) before proceeding.
 
 Consult `references/tsconfig-patterns.md` to pick the right target directory for `.d.ts` files (always inside the **server-side GAS** TypeScript scope—never inside a browser-only frontend `tsconfig`).
 
@@ -77,23 +79,31 @@ Create the server-side types directory (default: `<serverRoot>/types/dgs/`, e.g.
 
 ### Step 4: Update `appsscript.json` & Sync Global Namespaces
 
-1. Upsert the library entry into `appsscript.json`:
+1. Upsert the library entry into the **canonical** `appsscript.json` (never a build output copy; `upsert-manifest` refuses writes to build output directories unless `--force` is explicitly passed):
 
    ```bash
    node <skill_dir>/scripts/dgs-helper.mjs upsert-manifest \
      --appsscript <path/to/appsscript.json> \
      --symbol <userSymbol> \
      --id <libraryId> \
-     --version <version>
+     --version <version> \
+     [--dev | --no-dev] \
+     [--force]
    ```
+
+   - `--dev` sets `developmentMode: true`; `--no-dev` removes `developmentMode`. When updating an existing entry with neither flag specified, the existing `developmentMode` setting is preserved.
+   - If `clasp.rootDirIsBuildOutput` is `true`, remind the user to run their build command (e.g., `pnpm run build`) before `clasp push` so the updated canonical manifest is copied into `rootDir`.
 
 2. Regenerate `globals.d.ts` so every `userSymbol` in `appsscript.json` is registered as a global namespace:
 
    ```bash
    node <skill_dir>/scripts/dgs-helper.mjs sync-globals \
      --appsscript <path/to/appsscript.json> \
-     --types-dir <path/to/types/dgs>
+     --types-dir <path/to/types/dgs> \
+     [--strict]
    ```
+
+   - By default, unmatched libraries are reported in the JSON output and the command exits `0`. Pass `--strict` to fail with a non-zero exit code without writing `globals.d.ts` when any library is unmatched.
 
 ### Step 5: Verify `tsconfig.json` & `.claspignore`
 
