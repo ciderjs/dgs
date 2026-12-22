@@ -5,6 +5,7 @@ declare namespace GoogleAppsScript {
      * Default locale is set to `ja`.
      * @scriptId 1ShsRhHc8tgPy5wGOzUvgEhOedJUQD53m-gd8lG2MOgs-dXC_aCZn9lFB
      * @version based on dayjs@1.9.3
+     * @example dayjs.dayjs('2026-01-01').format('YYYY/MM/DD')
      */
     namespace dayjs {
       namespace dayjs {
