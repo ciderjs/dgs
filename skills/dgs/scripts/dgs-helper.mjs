@@ -230,7 +230,18 @@ async function readJsonSafe(filePath, options = {}) {
 }
 
 const DEFAULT_VERSIONS_TIMEOUT_MS = 60000;
+const MAX_TIMEOUT_MS = 2147483647;
 const MAX_DIAGNOSTIC_OUTPUT_CHARS = 1000;
+
+const VALUE_FLAGS = new Set([
+  'appsscript',
+  'symbol',
+  'id',
+  'version',
+  'types-dir',
+  'cwd',
+  'timeout',
+]);
 
 const ALLOWED_FLAGS = {
   inspect: new Set(['cwd', 'help']),
@@ -280,7 +291,10 @@ function parseFlags(args) {
     } else if (arg.startsWith('--')) {
       const key = arg.slice(2);
       const next = args[i + 1];
-      if (!next || isFlagToken(next)) {
+      const missingValue = VALUE_FLAGS.has(key)
+        ? !next || next.startsWith('--') || next === '-h'
+        : !next || isFlagToken(next);
+      if (missingValue) {
         flags[key] = true;
       } else {
         flags[key] = next;
@@ -1028,11 +1042,12 @@ async function analyzeProject(projectRoot) {
   for (const meta of tsconfigMeta) {
     if (!meta.isGas) continue;
     const hasDomLib = meta.lib.some((entry) => entry.toLowerCase() === 'dom');
-    const hasFrontendDir = meta.includeDirs.some((dir) =>
-      /^(?:src|client|frontend)(?:\/|$)/i.test(dir),
-    );
-    const hasServerDir = meta.includeDirs.some((dir) =>
-      /(?:^|\/)(?:server|gas|backend)(?:\/|$)/i.test(dir),
+    const isServerDir = (dir) =>
+      /(?:^|\/)(?:server|gas|backend)(?:\/|$)/i.test(dir);
+    const hasServerDir = meta.includeDirs.some(isServerDir);
+    const hasFrontendDir = meta.includeDirs.some(
+      (dir) =>
+        /^(?:src|client|frontend)(?:\/|$)/i.test(dir) && !isServerDir(dir),
     );
     if (hasDomLib || (hasFrontendDir && hasServerDir)) {
       warnings.push(
@@ -1273,15 +1288,22 @@ async function cmdVersions(scriptId, flags, cwd) {
 
   let timeoutMs = DEFAULT_VERSIONS_TIMEOUT_MS;
   if (flags.timeout !== undefined) {
-    if (!isValidVersion(flags.timeout) || Number(flags.timeout) <= 0) {
+    const parsedTimeout = isValidVersion(flags.timeout)
+      ? Number(flags.timeout)
+      : Number.NaN;
+    if (
+      !Number.isSafeInteger(parsedTimeout) ||
+      parsedTimeout < 1 ||
+      parsedTimeout > MAX_TIMEOUT_MS
+    ) {
       console.error(
         JSON.stringify({
-          error: `Invalid --timeout '${String(flags.timeout)}'. Must be a positive integer in milliseconds.`,
+          error: `Invalid --timeout '${String(flags.timeout)}'. Must be an integer between 1 and ${MAX_TIMEOUT_MS} milliseconds.`,
         }),
       );
       process.exit(1);
     }
-    timeoutMs = Number(flags.timeout);
+    timeoutMs = parsedTimeout;
   }
 
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'dgs-versions-'));

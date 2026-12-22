@@ -877,15 +877,17 @@ console.log('10 - Tenth\\n2 - Second\\n1 - Initial');
     });
 
     it('rejects invalid --timeout in versions command', async () => {
-      await expect(
-        execFileAsync(process.execPath, [
-          HELPER_PATH,
-          'versions',
-          'valid_Lib-1',
-          '--timeout',
-          '0',
-        ]),
-      ).rejects.toThrow();
+      for (const badTimeout of ['0', '2147483648', '999999999999999999999']) {
+        await expect(
+          execFileAsync(process.execPath, [
+            HELPER_PATH,
+            'versions',
+            'valid_Lib-1',
+            '--timeout',
+            badTimeout,
+          ]),
+        ).rejects.toThrow();
+      }
     });
 
     it('rejects invalid scriptId in versions command', async () => {
@@ -1202,6 +1204,69 @@ console.log('10 - Tenth\\n2 - Second\\n1 - Initial');
             w.includes('mix GAS types with browser/frontend scope'),
         ),
       ).toBe(true);
+    });
+
+    it('does not warn when a GAS tsconfig only includes src/server without DOM lib', async () => {
+      await fs.writeFile(
+        path.join(tmpDir, 'tsconfig.gas.json'),
+        JSON.stringify({
+          compilerOptions: {
+            lib: ['ES2023'],
+            types: ['google-apps-script'],
+          },
+          include: ['src/server/**/*.ts'],
+        }),
+      );
+      await fs.writeFile(
+        path.join(tmpDir, 'appsscript.json'),
+        JSON.stringify({ timeZone: 'Asia/Tokyo' }),
+      );
+
+      const { stdout } = await execFileAsync(
+        process.execPath,
+        [HELPER_PATH, 'inspect'],
+        { cwd: tmpDir },
+      );
+      const info = JSON.parse(stdout);
+      expect(
+        info.warnings.some((w: string) =>
+          w.includes('mix GAS types with browser/frontend scope'),
+        ),
+      ).toBe(false);
+    });
+
+    it('preserves single-hyphen path operands for value-taking flags', async () => {
+      const manifestPath = path.join(tmpDir, '-manifest.json');
+      const typesDir = path.join(tmpDir, 'types');
+      await fs.mkdir(typesDir, { recursive: true });
+      await fs.writeFile(
+        manifestPath,
+        JSON.stringify({
+          dependencies: {
+            libraries: [
+              { userSymbol: 'OAuth2', libraryId: 'oauth-id-1', version: '43' },
+            ],
+          },
+        }),
+      );
+      await fs.writeFile(
+        path.join(typesDir, 'oauth2.d.ts'),
+        `/** @scriptId oauth-id-1 */\ndeclare namespace GoogleAppsScript { namespace Libraries { namespace OAuth2 { function createService(name: string): void; } } }\n`,
+      );
+
+      const { stdout } = await execFileAsync(
+        process.execPath,
+        [
+          HELPER_PATH,
+          'sync-globals',
+          '--appsscript',
+          '-manifest.json',
+          '--types-dir',
+          'types',
+        ],
+        { cwd: tmpDir },
+      );
+      expect(JSON.parse(stdout).bindings).toHaveLength(1);
     });
 
     it('supports --help/-h and rejects unknown flags', async () => {
