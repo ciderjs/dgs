@@ -1241,17 +1241,20 @@ async function runClaspVersions(tmpClaspPath, cwd, timeoutMs) {
   }
 
   if (process.platform === 'win32') {
-    const quotedProject = `"${tmpClaspPath.replace(/"/g, '\\"')}"`;
+    const winExecOpts = {
+      ...execOpts,
+      env: { ...process.env, DGS_PROJECT: tmpClaspPath },
+    };
     try {
       return await execAsync(
-        `clasp versions --project ${quotedProject}`,
-        execOpts,
+        'clasp versions --project "%DGS_PROJECT%"',
+        winExecOpts,
       );
     } catch (err) {
       if (!isCommandNotFoundError(err)) throw err;
       return execAsync(
-        `npx --no-install clasp versions --project ${quotedProject}`,
-        execOpts,
+        'npx --no-install clasp versions --project "%DGS_PROJECT%"',
+        winExecOpts,
       );
     }
   }
@@ -1353,7 +1356,9 @@ async function cmdVersions(scriptId, flags, cwd) {
       JSON.stringify(
         {
           scriptId,
-          error: err instanceof Error ? err.message : String(err),
+          error: truncateDiagnostic(
+            err instanceof Error ? err.message : String(err),
+          ),
           exitCode: typeof errObj.code === 'number' ? errObj.code : null,
           killed: Boolean(errObj.killed),
           signal: typeof errObj.signal === 'string' ? errObj.signal : null,

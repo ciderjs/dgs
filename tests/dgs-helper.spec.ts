@@ -878,15 +878,23 @@ console.log('10 - Tenth\\n2 - Second\\n1 - Initial');
 
     it('rejects invalid --timeout in versions command', async () => {
       for (const badTimeout of ['0', '2147483648', '999999999999999999999']) {
-        await expect(
-          execFileAsync(process.execPath, [
+        let failedErr: { stderr?: string; code?: number } | null = null;
+        try {
+          await execFileAsync(process.execPath, [
             HELPER_PATH,
             'versions',
             'valid_Lib-1',
             '--timeout',
             badTimeout,
-          ]),
-        ).rejects.toThrow();
+          ]);
+        } catch (err) {
+          failedErr = err as { stderr?: string; code?: number };
+        }
+        expect(failedErr).not.toBeNull();
+        expect(failedErr?.code).toBe(1);
+        expect(JSON.parse(failedErr?.stderr ?? '{}').error).toContain(
+          'Invalid --timeout',
+        );
       }
     });
 
