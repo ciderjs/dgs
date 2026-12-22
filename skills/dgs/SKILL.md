@@ -60,7 +60,7 @@ Consult `references/tsconfig-patterns.md` to pick the right target directory for
      node <skill_dir>/scripts/dgs-helper.mjs versions <scriptId>
      ```
 
-   - If `hasDeployedVersions` is `false` (e.g., `No deployed versions of script.`): do **not** assume a version number. Ask the user to save/deploy a numbered version in Apps Script first (required by Google's Apps Script Libraries guide and recommended for production and non-editor users). Only use HEAD (`--version 0 --dev`, which sets `developmentMode: true`) if the user explicitly opts into development/testing mode and has editor-level access to the library script.
+   - If `hasDeployedVersions` is `false` (e.g., `No deployed versions of script.`): do **not** assume a version number. Recommend saving/deploying a numbered version in Apps Script first (the official Apps Script Libraries guide notes that at least one saved version is expected, and a numbered version is strongly recommended for production and non-editor users). As a lower-priority fallback only, you may use HEAD (`--version 0 --dev`, which sets `developmentMode: true`) if the user explicitly opts into development/testing mode and has editor-level access to the library script.
    - If `clasp versions` fails (check the returned `stderr` / `killed` / `exitCode` fields to distinguish auth, permission, timeout, or sandbox network blocks), ask the user for the version number instead of guessing.
 
 ### Step 3: Install or Generate Layer 1 `.d.ts`
