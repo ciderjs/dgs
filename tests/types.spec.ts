@@ -32,6 +32,8 @@ interface KnownLibrary {
   libraryId: string;
   bundledTypes: string | null;
   sourceRepo: string | null;
+  upstreamVersion: string | null;
+  verifiedAt: string | null;
   category: string;
   preferNpmWhenBundled: boolean;
 }
@@ -59,7 +61,33 @@ describe('bundled GAS library type definitions', () => {
     api?.close();
   });
 
+  it('keeps package.json version synchronized with skills/dgs/SKILL.md metadata.version', async () => {
+    const pkgRaw = await fs.readFile(
+      path.join(REPO_ROOT, 'package.json'),
+      'utf-8',
+    );
+    const pkg = JSON.parse(pkgRaw) as { version?: string };
+    const skillMd = await fs.readFile(
+      path.join(SKILL_DIR, 'SKILL.md'),
+      'utf-8',
+    );
+    const frontmatterMatch = skillMd.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+    expect(
+      frontmatterMatch,
+      'SKILL.md must have YAML frontmatter',
+    ).not.toBeNull();
+    const versionMatch = frontmatterMatch?.[1].match(
+      /^metadata:\r?\n(?:[ \t]+[^\r\n]+\r?\n)*?[ \t]+version:\s*["']?([^\s"']+)["']?/m,
+    );
+    expect(
+      versionMatch,
+      'SKILL.md metadata.version must be defined',
+    ).not.toBeNull();
+    expect(versionMatch?.[1]).toBe(pkg.version);
+  });
+
   it('has valid known-libraries.json entries with no duplicate IDs', () => {
+    expect(registry.schemaVersion).toBe(1);
     expect(registry.libraries.length).toBeGreaterThan(0);
     expect(bundledLibraries.length).toBeGreaterThanOrEqual(10);
 
@@ -70,6 +98,21 @@ describe('bundled GAS library type definitions', () => {
       expect(libraryIds.has(lib.libraryId)).toBe(false);
       ids.add(lib.id);
       libraryIds.add(lib.libraryId);
+
+      if (lib.bundledTypes !== null) {
+        expect(
+          typeof lib.upstreamVersion === 'string' &&
+            lib.upstreamVersion.length > 0,
+          `${lib.id}: bundled library must specify upstreamVersion`,
+        ).toBe(true);
+        expect(
+          lib.verifiedAt,
+          `${lib.id}: bundled library must specify verifiedAt (YYYY-MM-DD)`,
+        ).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+      } else {
+        expect(lib.upstreamVersion).toBeNull();
+        expect(lib.verifiedAt).toBeNull();
+      }
     }
   });
 
