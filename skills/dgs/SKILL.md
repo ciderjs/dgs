@@ -6,7 +6,7 @@ license: MIT
 allowed-tools: "Read, Write, Edit, Bash"
 metadata:
   author: ciderjs/luth
-  version: 0.2.2
+  version: 0.3.0
 ---
 
 # dgs — GAS Library & TypeScript Global Namespace Manager
@@ -60,8 +60,11 @@ Consult `references/tsconfig-patterns.md` to pick the right target directory for
      node <skill_dir>/scripts/dgs-helper.mjs versions <scriptId>
      ```
 
+   - **Version selection**:
+     - If the user explicitly requested a specific version (e.g., `v42`), use that version (verify it exists in `versions` when `versions` succeeds).
+     - Otherwise, recommend `latest.version` as the default (pass the numeric string from `latest.version`, not the `latest` object), while letting the user pick another numbered version from `versions` when multiple versions exist or when they want to pin a specific release (note the library's `upstreamVersion` / `verifiedAt` in `references/known-libraries.json` if relevant).
    - If `hasDeployedVersions` is `false` (e.g., `No deployed versions of script.`): do **not** assume a version number. Recommend saving/deploying a numbered version in Apps Script first (the official Apps Script Libraries guide notes that at least one saved version is expected, and a numbered version is strongly recommended for production and non-editor users). As a lower-priority fallback only, you may use HEAD (`--version 0 --dev`, which sets `developmentMode: true`) if the user explicitly opts into development/testing mode and has editor-level access to the library script.
-   - If `clasp versions` fails (check the returned `stderr` / `killed` / `exitCode` fields to distinguish auth, permission, timeout, or sandbox network blocks), ask the user for the version number instead of guessing.
+   - If `clasp versions` fails (structured error JSON on `stderr` with `schemaVersion`, `error`, `stderr`, `killed`, `exitCode`; see `references/helper-contract.md`), check `stderr` / `killed` / `exitCode` to distinguish auth, permission, timeout, or sandbox network blocks, and ask the user for the version number instead of guessing.
 
 ### Step 3: Install or Generate Layer 1 `.d.ts`
 
@@ -120,3 +123,10 @@ Run the project's typecheck command (e.g., `npx tsc --noEmit` or `npx tsc -p tsc
 
 - If any `Cannot find namespace 'GoogleAppsScript.DriveApp'` or similar namespace mismatch appears, fix it using the mapping table in `references/dts-conventions.md` and re-run `tsc --noEmit` until clean.
 - Report the updated `appsscript.json` entry, placed `.d.ts` files, and the global symbol now available in code.
+
+## References
+
+- `references/helper-contract.md` — CLI flags, `schemaVersion: 1` JSON output schemas, and unified `stderr` error contract for `scripts/dgs-helper.mjs`
+- `references/dts-conventions.md` — 2-layer ambient `.d.ts` authoring rules and GAS JSDoc type mapping
+- `references/tsconfig-patterns.md` — Server-side GAS `tsconfig.json` and `.claspignore` patterns
+- `references/known-libraries.json` & `references/maintenance-policy.md` — Verified library registry, upstream reference versions, and periodic verification criteria

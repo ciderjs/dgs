@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
@@ -800,6 +801,7 @@ console.log('10 - Tenth\\n2 - Second\\n1 - Initial');
 
       expect(stderr).not.toContain('DEP0190');
       expect(JSON.parse(stdout)).toEqual({
+        schemaVersion: 1,
         scriptId: 'valid_Script-Id123',
         hasDeployedVersions: true,
         latest: { version: '10', description: 'Tenth' },
@@ -833,6 +835,7 @@ console.log('10 - Tenth\\n2 - Second\\n1 - Initial');
       );
 
       expect(JSON.parse(stdout)).toEqual({
+        schemaVersion: 1,
         scriptId: 'unversioned_Lib-1',
         hasDeployedVersions: false,
         latest: null,
@@ -841,7 +844,7 @@ console.log('10 - Tenth\\n2 - Second\\n1 - Initial');
       });
     });
 
-    it('surfaces stderr and exitCode diagnostics when clasp versions fails', async () => {
+    it('surfaces stderr and exitCode diagnostics on stderr when clasp versions fails', async () => {
       const claspPkgDir = path.join(tmpDir, 'node_modules', '@google', 'clasp');
       await fs.mkdir(claspPkgDir, { recursive: true });
       await fs.writeFile(
@@ -856,7 +859,11 @@ console.log('10 - Tenth\\n2 - Second\\n1 - Initial');
         `console.error('Error: Not logged in.'); process.exit(2);\n`,
       );
 
-      let failedErr: { stdout?: string; code?: number } | null = null;
+      let failedErr: {
+        stdout?: string;
+        stderr?: string;
+        code?: number;
+      } | null = null;
       try {
         await execFileAsync(
           process.execPath,
@@ -864,12 +871,14 @@ console.log('10 - Tenth\\n2 - Second\\n1 - Initial');
           { cwd: tmpDir },
         );
       } catch (err) {
-        failedErr = err as { stdout?: string; code?: number };
+        failedErr = err as { stdout?: string; stderr?: string; code?: number };
       }
 
       expect(failedErr).not.toBeNull();
       expect(failedErr?.code).toBe(1);
-      const parsed = JSON.parse(failedErr?.stdout ?? '{}');
+      expect(failedErr?.stdout?.trim() ?? '').toBe('');
+      const parsed = JSON.parse(failedErr?.stderr ?? '{}');
+      expect(parsed.schemaVersion).toBe(1);
       expect(parsed.scriptId).toBe('private_Lib-1');
       expect(parsed.exitCode).toBe(2);
       expect(parsed.killed).toBe(false);
@@ -1350,6 +1359,8 @@ console.log('10 - Tenth\\n2 - Second\\n1 - Initial');
         'server/types/dgs',
       ]);
       const syncJson = JSON.parse(syncRes.stdout);
+      expect(syncJson.schemaVersion).toBe(1);
+      expect(syncJson.outPath).toBe('server/types/dgs/globals.d.ts');
       expect(syncJson.bindings).toHaveLength(1);
       expect(syncJson.unmatched).toEqual([]);
       const generated = await fs.readFile(
@@ -1358,6 +1369,210 @@ console.log('10 - Tenth\\n2 - Second\\n1 - Initial');
       );
       expect(generated).toContain(
         'declare const OAuth2: typeof GoogleAppsScript.Libraries.OAuth2;',
+      );
+    });
+
+    it('emits schemaVersion=1 and relative POSIX paths for Windows-style path inputs', async () => {
+      const serverDir = path.join(tmpDir, 'server');
+      const typesDir = path.join(serverDir, 'types', 'dgs');
+      await fs.mkdir(typesDir, { recursive: true });
+      await fs.writeFile(
+        path.join(tmpDir, '.clasp.json'),
+        JSON.stringify({ scriptId: 'win-proj', rootDir: '.\\dist' }),
+      );
+      await fs.writeFile(
+        path.join(serverDir, 'appsscript.json'),
+        JSON.stringify({ timeZone: 'Asia/Tokyo', runtimeVersion: 'V8' }),
+      );
+      await fs.writeFile(
+        path.join(typesDir, 'oauth2.d.ts'),
+        `/** @scriptId oauth-id-win */\ndeclare namespace GoogleAppsScript { namespace Libraries { namespace OAuth2 { function createService(name: string): void; } } }\n`,
+      );
+
+      const inspectRes = await execFileAsync(
+        process.execPath,
+        [HELPER_PATH, 'inspect'],
+        { cwd: tmpDir },
+      );
+      const inspectJson = JSON.parse(inspectRes.stdout);
+      expect(inspectJson.schemaVersion).toBe(1);
+      expect(inspectJson.clasp.rootDir).toBe('dist');
+      expect(inspectJson.clasp.rootDirIsBuildOutput).toBe(true);
+      expect(inspectJson.appsscript.path).toBe('server/appsscript.json');
+
+      const manifestArg =
+        process.platform === 'win32'
+          ? 'server\\appsscript.json'
+          : 'server/appsscript.json';
+      const typesDirArg =
+        process.platform === 'win32'
+          ? 'server\\types\\dgs'
+          : 'server/types/dgs';
+
+      const upsertRes = await execFileAsync(
+        process.execPath,
+        [
+          HELPER_PATH,
+          'upsert-manifest',
+          '--appsscript',
+          manifestArg,
+          '--symbol',
+          'OAuth2',
+          '--id',
+          'oauth-id-win',
+          '--version',
+          '43',
+        ],
+        { cwd: tmpDir },
+      );
+      const upsertJson = JSON.parse(upsertRes.stdout);
+      expect(upsertJson.schemaVersion).toBe(1);
+      expect(upsertJson.appsscript).toBe('server/appsscript.json');
+
+      const syncRes = await execFileAsync(
+        process.execPath,
+        [
+          HELPER_PATH,
+          'sync-globals',
+          '--appsscript',
+          manifestArg,
+          '--types-dir',
+          typesDirArg,
+        ],
+        { cwd: tmpDir },
+      );
+      const syncJson = JSON.parse(syncRes.stdout);
+      expect(syncJson.schemaVersion).toBe(1);
+      expect(syncJson.outPath).toBe('server/types/dgs/globals.d.ts');
+    });
+
+    it('handles Vite/Rolldown split tsconfig references cleanly without mixed-scope warnings', async () => {
+      await fs.mkdir(path.join(tmpDir, 'src'), { recursive: true });
+      await fs.mkdir(path.join(tmpDir, 'server'), { recursive: true });
+      await fs.writeFile(
+        path.join(tmpDir, 'package.json'),
+        JSON.stringify({
+          devDependencies: {
+            vite: '^8.0.0',
+            rolldown: '^1.0.0',
+            '@types/google-apps-script': '^2.0.19',
+          },
+        }),
+      );
+      await fs.writeFile(
+        path.join(tmpDir, '.clasp.json'),
+        JSON.stringify({ scriptId: 'vite-rolldown', rootDir: 'dist' }),
+      );
+      await fs.writeFile(
+        path.join(tmpDir, 'server', 'appsscript.json'),
+        JSON.stringify({ timeZone: 'Asia/Tokyo', runtimeVersion: 'V8' }),
+      );
+      await fs.writeFile(
+        path.join(tmpDir, 'tsconfig.json'),
+        JSON.stringify({
+          files: [],
+          references: [
+            { path: './tsconfig.app.json' },
+            { path: './tsconfig.gas.json' },
+          ],
+        }),
+      );
+      await fs.writeFile(
+        path.join(tmpDir, 'tsconfig.app.json'),
+        JSON.stringify({
+          compilerOptions: { lib: ['ES2023', 'DOM'] },
+          include: ['src/**/*'],
+        }),
+      );
+      await fs.writeFile(
+        path.join(tmpDir, 'tsconfig.gas.json'),
+        JSON.stringify({
+          compilerOptions: {
+            lib: ['ES2023'],
+            types: ['google-apps-script'],
+          },
+          include: ['server/**/*'],
+        }),
+      );
+
+      const { stdout } = await execFileAsync(
+        process.execPath,
+        [HELPER_PATH, 'inspect'],
+        { cwd: tmpDir },
+      );
+      const info = JSON.parse(stdout);
+      expect(info.schemaVersion).toBe(1);
+      expect(info.bundlers).toEqual(['vite', 'rolldown']);
+      expect(info.appsscript.path).toBe('server/appsscript.json');
+      expect(Object.keys(info.tsconfigs)).toEqual(
+        expect.arrayContaining([
+          'tsconfig.json',
+          'tsconfig.app.json',
+          'tsconfig.gas.json',
+        ]),
+      );
+      expect(
+        info.warnings.some((w: string) =>
+          w.includes('mix GAS types with browser/frontend scope'),
+        ),
+      ).toBe(false);
+    });
+
+    it('reports killed=true on stderr with schemaVersion=1 when clasp versions times out', async () => {
+      const claspPkgDir = path.join(tmpDir, 'node_modules', '@google', 'clasp');
+      await fs.mkdir(claspPkgDir, { recursive: true });
+      await fs.writeFile(
+        path.join(claspPkgDir, 'package.json'),
+        JSON.stringify({
+          name: '@google/clasp',
+          bin: { clasp: './cli.mjs' },
+        }),
+      );
+      await fs.writeFile(
+        path.join(claspPkgDir, 'cli.mjs'),
+        `setTimeout(() => console.log('1 - late'), 5000);\n`,
+      );
+
+      let failedErr: {
+        stdout?: string;
+        stderr?: string;
+        code?: number;
+      } | null = null;
+      try {
+        await execFileAsync(
+          process.execPath,
+          [HELPER_PATH, 'versions', 'timeout_Lib-1', '--timeout', '150'],
+          { cwd: tmpDir },
+        );
+      } catch (err) {
+        failedErr = err as { stdout?: string; stderr?: string; code?: number };
+      }
+
+      expect(failedErr).not.toBeNull();
+      expect(failedErr?.code).toBe(1);
+      expect(failedErr?.stdout?.trim() ?? '').toBe('');
+      const parsed = JSON.parse(failedErr?.stderr ?? '{}');
+      expect(parsed.schemaVersion).toBe(1);
+      expect(parsed.scriptId).toBe('timeout_Lib-1');
+      expect(parsed.killed).toBe(true);
+      expect(typeof parsed.error).toBe('string');
+    });
+
+    it('preserves leading //server/share prefix for Windows UNC paths in normalizeRelPath', async () => {
+      const { normalizeRelPath } = (await import(
+        pathToFileURL(HELPER_PATH).href
+      )) as { normalizeRelPath: (relPath: string) => string };
+      expect(normalizeRelPath('\\\\server\\share\\types\\globals.d.ts')).toBe(
+        '//server/share/types/globals.d.ts',
+      );
+      expect(
+        normalizeRelPath('\\\\server\\share\\sub\\..\\types\\globals.d.ts'),
+      ).toBe('//server/share/types/globals.d.ts');
+      expect(normalizeRelPath('D:\\types\\globals.d.ts')).toBe(
+        'D:/types/globals.d.ts',
+      );
+      expect(normalizeRelPath('.\\server\\appsscript.json')).toBe(
+        'server/appsscript.json',
       );
     });
   });

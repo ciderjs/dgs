@@ -11,13 +11,37 @@
  */
 
 import { exec, execFile } from 'node:child_process';
+import { realpathSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
 const execAsync = promisify(exec);
 const execFileAsync = promisify(execFile);
+
+const HELPER_SCHEMA_VERSION = 1;
+
+function emitSuccess(payload) {
+  console.log(
+    JSON.stringify(
+      { schemaVersion: HELPER_SCHEMA_VERSION, ...payload },
+      null,
+      2,
+    ),
+  );
+}
+
+function emitError(error, details = {}) {
+  console.error(
+    JSON.stringify(
+      { schemaVersion: HELPER_SCHEMA_VERSION, error, ...details },
+      null,
+      2,
+    ),
+  );
+}
 
 async function exists(targetPath) {
   try {
@@ -315,11 +339,7 @@ function validateFlags(command, flags) {
   const unknown = Object.keys(flags).filter((key) => !allowed.has(key));
   if (unknown.length > 0) {
     const formatted = unknown.map((k) => (k.length === 1 ? `-${k}` : `--${k}`));
-    console.error(
-      JSON.stringify({
-        error: `Unknown flag(s) for '${command}': ${formatted.join(', ')}`,
-      }),
-    );
+    emitError(`Unknown flag(s) for '${command}': ${formatted.join(', ')}`);
     process.exit(1);
   }
 }
@@ -327,28 +347,18 @@ function validateFlags(command, flags) {
 async function resolveEffectiveCwd(flags) {
   if (flags.cwd === undefined) return process.cwd();
   if (!isNonEmptyString(flags.cwd)) {
-    console.error(
-      JSON.stringify({ error: 'Invalid --cwd: expected a directory path.' }),
-    );
+    emitError('Invalid --cwd: expected a directory path.');
     process.exit(1);
   }
   const resolved = path.resolve(process.cwd(), flags.cwd);
   try {
     const stat = await fs.stat(resolved);
     if (!stat.isDirectory()) {
-      console.error(
-        JSON.stringify({
-          error: `Invalid --cwd '${flags.cwd}': path is not a directory.`,
-        }),
-      );
+      emitError(`Invalid --cwd '${flags.cwd}': path is not a directory.`);
       process.exit(1);
     }
   } catch {
-    console.error(
-      JSON.stringify({
-        error: `Invalid --cwd '${flags.cwd}': directory does not exist.`,
-      }),
-    );
+    emitError(`Invalid --cwd '${flags.cwd}': directory does not exist.`);
     process.exit(1);
   }
   return resolved;
@@ -404,8 +414,11 @@ function toPosixPath(value) {
   return value.replaceAll('\\', '/');
 }
 
-function normalizeRelPath(relPath) {
-  const posix = path.posix.normalize(toPosixPath(relPath)).replace(/\/+$/, '');
+export function normalizeRelPath(relPath) {
+  const rawPosix = toPosixPath(relPath);
+  const isUnc = /^\/\/[^/]/.test(rawPosix);
+  const normalized = path.posix.normalize(rawPosix).replace(/\/+$/, '');
+  const posix = isUnc ? `/${normalized}` : normalized;
   const stripped = posix.replace(/^\.\//, '');
   return stripped === '' ? '.' : stripped;
 }
@@ -1170,7 +1183,7 @@ async function cmdInspect(cwd) {
     warnings,
   };
 
-  console.log(JSON.stringify(result, null, 2));
+  emitSuccess(result);
 }
 
 async function resolveLocalClaspBin(startDir) {
@@ -1277,14 +1290,12 @@ async function runClaspVersions(tmpClaspPath, cwd, timeoutMs) {
 
 async function cmdVersions(scriptId, flags, cwd) {
   if (!isNonEmptyString(scriptId)) {
-    console.error(JSON.stringify({ error: 'Missing required <scriptId>' }));
+    emitError('Missing required <scriptId>');
     process.exit(1);
   }
   if (!isValidScriptId(scriptId)) {
-    console.error(
-      JSON.stringify({
-        error: `Invalid <scriptId> '${scriptId}'. Must match /^[A-Za-z0-9_-]+$/.`,
-      }),
+    emitError(
+      `Invalid <scriptId> '${scriptId}'. Must match /^[A-Za-z0-9_-]+$/.`,
     );
     process.exit(1);
   }
@@ -1299,10 +1310,8 @@ async function cmdVersions(scriptId, flags, cwd) {
       parsedTimeout < 1 ||
       parsedTimeout > MAX_TIMEOUT_MS
     ) {
-      console.error(
-        JSON.stringify({
-          error: `Invalid --timeout '${String(flags.timeout)}'. Must be an integer between 1 and ${MAX_TIMEOUT_MS} milliseconds.`,
-        }),
+      emitError(
+        `Invalid --timeout '${String(flags.timeout)}'. Must be an integer between 1 and ${MAX_TIMEOUT_MS} milliseconds.`,
       );
       process.exit(1);
     }
@@ -1335,40 +1344,28 @@ async function cmdVersions(scriptId, flags, cwd) {
       .split(/\r?\n/)
       .map((line) => line.trim())
       .find((line) => line.length > 0);
-    console.log(
-      JSON.stringify(
-        {
-          scriptId,
-          hasDeployedVersions,
-          latest,
-          versions,
-          ...(!hasDeployedVersions && firstLine ? { message: firstLine } : {}),
-        },
-        null,
-        2,
-      ),
-    );
+    emitSuccess({
+      scriptId,
+      hasDeployedVersions,
+      latest,
+      versions,
+      ...(!hasDeployedVersions && firstLine ? { message: firstLine } : {}),
+    });
   } catch (err) {
     const errObj = err && typeof err === 'object' ? err : {};
     const stderr = truncateDiagnostic(errObj.stderr);
     const stdout = truncateDiagnostic(errObj.stdout);
-    console.log(
-      JSON.stringify(
-        {
-          scriptId,
-          error: truncateDiagnostic(
-            err instanceof Error ? err.message : String(err),
-          ),
-          exitCode: typeof errObj.code === 'number' ? errObj.code : null,
-          killed: Boolean(errObj.killed),
-          signal: typeof errObj.signal === 'string' ? errObj.signal : null,
-          ...(stderr ? { stderr } : {}),
-          ...(stdout ? { stdout } : {}),
-          hint: 'Ensure @google/clasp is installed and logged in, check network/timeout (--timeout <ms>), or ask the user for the version number.',
-        },
-        null,
-        2,
-      ),
+    emitError(
+      truncateDiagnostic(err instanceof Error ? err.message : String(err)),
+      {
+        scriptId,
+        exitCode: typeof errObj.code === 'number' ? errObj.code : null,
+        killed: Boolean(errObj.killed),
+        signal: typeof errObj.signal === 'string' ? errObj.signal : null,
+        ...(stderr ? { stderr } : {}),
+        ...(stdout ? { stdout } : {}),
+        hint: 'Ensure @google/clasp is installed and logged in, check network/timeout (--timeout <ms>), or ask the user for the version number.',
+      },
     );
     process.exitCode = 1;
   } finally {
@@ -1408,35 +1405,24 @@ async function cmdUpsertManifest(flags, cwd) {
     !isNonEmptyString(id) ||
     !isNonEmptyString(version)
   ) {
-    console.error(
-      JSON.stringify({
-        error:
-          'Required flags: --appsscript <path> --symbol <userSymbol> --id <libraryId> --version <ver>',
-      }),
+    emitError(
+      'Required flags: --appsscript <path> --symbol <userSymbol> --id <libraryId> --version <ver>',
     );
     process.exit(1);
   }
   if (!isValidUserSymbol(symbol)) {
-    console.error(
-      JSON.stringify({
-        error: `Invalid --symbol '${symbol}'. Must be a valid non-reserved JavaScript identifier.`,
-      }),
+    emitError(
+      `Invalid --symbol '${symbol}'. Must be a valid non-reserved JavaScript identifier.`,
     );
     process.exit(1);
   }
   if (!isValidScriptId(id)) {
-    console.error(
-      JSON.stringify({
-        error: `Invalid --id '${id}'. Must match /^[A-Za-z0-9_-]+$/.`,
-      }),
-    );
+    emitError(`Invalid --id '${id}'. Must match /^[A-Za-z0-9_-]+$/.`);
     process.exit(1);
   }
   if (!isValidVersion(version)) {
-    console.error(
-      JSON.stringify({
-        error: `Invalid --version '${version}'. Must be a non-negative integer string.`,
-      }),
+    emitError(
+      `Invalid --version '${version}'. Must be a non-negative integer string.`,
     );
     process.exit(1);
   }
@@ -1444,11 +1430,7 @@ async function cmdUpsertManifest(flags, cwd) {
   const enableDev = dev === true;
   const disableDev = noDev === true;
   if (enableDev && disableDev) {
-    console.error(
-      JSON.stringify({
-        error: 'Cannot specify both --dev and --no-dev.',
-      }),
-    );
+    emitError('Cannot specify both --dev and --no-dev.');
     process.exit(1);
   }
 
@@ -1473,31 +1455,22 @@ async function cmdUpsertManifest(flags, cwd) {
     const message = canonicalPath
       ? `Refusing to modify build output manifest '${relAppsscript}'. Use canonical manifest '${canonicalPath}' instead, or pass --force to override.`
       : `Refusing to modify build output manifest '${relAppsscript}'. No canonical source manifest was found; place appsscript.json in a source directory (e.g. server/, src/, or public/), or pass --force to override.`;
-    console.error(
-      JSON.stringify({
-        error: message,
-        appsscript: relAppsscript,
-        canonicalPath,
-        sourceCandidates: analysis.sourceCandidates,
-        hint: 'Pass --force only if you intentionally want to write to a build output directory.',
-      }),
-    );
+    emitError(message, {
+      appsscript: relAppsscript,
+      canonicalPath,
+      sourceCandidates: analysis.sourceCandidates,
+      hint: 'Pass --force only if you intentionally want to write to a build output directory.',
+    });
     process.exit(1);
   }
 
   const manifestResult = await readJsonDetailed(absAppsscript);
   if (!manifestResult.exists) {
-    console.error(
-      JSON.stringify({ error: `Cannot read manifest '${appsscript}'.` }),
-    );
+    emitError(`Cannot read manifest '${appsscript}'.`);
     process.exit(1);
   }
   if (manifestResult.parseError || !isPlainObject(manifestResult.data)) {
-    console.error(
-      JSON.stringify({
-        error: `Failed to parse '${appsscript}' as a JSON object.`,
-      }),
-    );
+    emitError(`Failed to parse '${appsscript}' as a JSON object.`);
     process.exit(1);
   }
 
@@ -1541,11 +1514,9 @@ async function cmdUpsertManifest(flags, cwd) {
 
   const duplicate = findDuplicateUserSymbol(nextLibs);
   if (duplicate) {
-    console.error(
-      JSON.stringify({
-        error: `Duplicate userSymbol '${duplicate.userSymbol}' detected across libraries (${duplicate.libraryIds.join(', ')}).`,
-        duplicate,
-      }),
+    emitError(
+      `Duplicate userSymbol '${duplicate.userSymbol}' detected across libraries (${duplicate.libraryIds.join(', ')}).`,
+      { duplicate },
     );
     process.exit(1);
   }
@@ -1556,13 +1527,12 @@ async function cmdUpsertManifest(flags, cwd) {
     `${JSON.stringify(config, null, 2)}\n`,
     'utf-8',
   );
-  console.log(
-    JSON.stringify(
-      { action, appsscript, entry, ...(isForced ? { forced: true } : {}) },
-      null,
-      2,
-    ),
-  );
+  emitSuccess({
+    action,
+    appsscript: toRelPosix(cwd, absAppsscript),
+    entry,
+    ...(isForced ? { forced: true } : {}),
+  });
 }
 
 async function scanTypeDefinitions(typesDir) {
@@ -1594,11 +1564,7 @@ async function cmdSyncGlobals(flags, cwd) {
   const { appsscript, strict } = flags;
   const typesDir = flags['types-dir'];
   if (!isNonEmptyString(appsscript) || !isNonEmptyString(typesDir)) {
-    console.error(
-      JSON.stringify({
-        error: 'Required flags: --appsscript <path> --types-dir <dir>',
-      }),
-    );
+    emitError('Required flags: --appsscript <path> --types-dir <dir>');
     process.exit(1);
   }
 
@@ -1606,25 +1572,19 @@ async function cmdSyncGlobals(flags, cwd) {
   const absTypesDir = path.resolve(cwd, typesDir);
   const manifestResult = await readJsonDetailed(absAppsscript);
   if (!manifestResult.exists || manifestResult.parseError) {
-    console.error(JSON.stringify({ error: `Cannot read ${appsscript}` }));
+    emitError(`Cannot read ${appsscript}`);
     process.exit(1);
   }
   const config = manifestResult.data;
   if (!isPlainObject(config)) {
-    console.error(
-      JSON.stringify({
-        error: `Manifest '${appsscript}' must be a JSON object.`,
-      }),
-    );
+    emitError(`Manifest '${appsscript}' must be a JSON object.`);
     process.exit(1);
   }
 
   const rawLibs = config.dependencies?.libraries;
   if (rawLibs != null && !Array.isArray(rawLibs)) {
-    console.error(
-      JSON.stringify({
-        error: `Invalid dependencies.libraries in '${appsscript}': expected an array.`,
-      }),
+    emitError(
+      `Invalid dependencies.libraries in '${appsscript}': expected an array.`,
     );
     process.exit(1);
   }
@@ -1633,34 +1593,24 @@ async function cmdSyncGlobals(flags, cwd) {
   for (let i = 0; i < libs.length; i += 1) {
     const lib = libs[i];
     if (!isPlainObject(lib)) {
-      console.error(
-        JSON.stringify({
-          error: `Invalid library entry at index ${i} in '${appsscript}'.`,
-        }),
-      );
+      emitError(`Invalid library entry at index ${i} in '${appsscript}'.`);
       process.exit(1);
     }
     if (!isValidUserSymbol(lib.userSymbol)) {
-      console.error(
-        JSON.stringify({
-          error: `Invalid userSymbol '${String(lib.userSymbol)}' at index ${i}. Must be a valid non-reserved JavaScript identifier.`,
-        }),
+      emitError(
+        `Invalid userSymbol '${String(lib.userSymbol)}' at index ${i}. Must be a valid non-reserved JavaScript identifier.`,
       );
       process.exit(1);
     }
     if (!isValidScriptId(lib.libraryId)) {
-      console.error(
-        JSON.stringify({
-          error: `Invalid libraryId '${String(lib.libraryId)}' for '${lib.userSymbol}'. Must match /^[A-Za-z0-9_-]+$/.`,
-        }),
+      emitError(
+        `Invalid libraryId '${String(lib.libraryId)}' for '${lib.userSymbol}'. Must match /^[A-Za-z0-9_-]+$/.`,
       );
       process.exit(1);
     }
     if (lib.version !== undefined && !isValidManifestVersion(lib.version)) {
-      console.error(
-        JSON.stringify({
-          error: `Invalid version '${String(lib.version)}' for '${lib.userSymbol}'. Must be a non-negative integer string.`,
-        }),
+      emitError(
+        `Invalid version '${String(lib.version)}' for '${lib.userSymbol}'. Must be a non-negative integer string.`,
       );
       process.exit(1);
     }
@@ -1668,11 +1618,9 @@ async function cmdSyncGlobals(flags, cwd) {
 
   const duplicate = findDuplicateUserSymbol(libs);
   if (duplicate) {
-    console.error(
-      JSON.stringify({
-        error: `Duplicate userSymbol '${duplicate.userSymbol}' detected across libraries (${duplicate.libraryIds.join(', ')}).`,
-        duplicate,
-      }),
+    emitError(
+      `Duplicate userSymbol '${duplicate.userSymbol}' detected across libraries (${duplicate.libraryIds.join(', ')}).`,
+      { duplicate },
     );
     process.exit(1);
   }
@@ -1707,16 +1655,9 @@ async function cmdSyncGlobals(flags, cwd) {
   }
 
   if (strict === true && unmatched.length > 0) {
-    console.error(
-      JSON.stringify(
-        {
-          error: `Unmatched GAS libraries found in --strict mode: ${unmatched.map((u) => u.userSymbol).join(', ')}`,
-          bindings,
-          unmatched,
-        },
-        null,
-        2,
-      ),
+    emitError(
+      `Unmatched GAS libraries found in --strict mode: ${unmatched.map((u) => u.userSymbol).join(', ')}`,
+      { bindings, unmatched },
     );
     process.exit(1);
   }
@@ -1736,8 +1677,8 @@ async function cmdSyncGlobals(flags, cwd) {
   const absOutPath = path.join(absTypesDir, 'globals.d.ts');
   await fs.writeFile(absOutPath, lines.join('\n'), 'utf-8');
 
-  const outPath = flags.cwd ? absOutPath : path.join(typesDir, 'globals.d.ts');
-  console.log(JSON.stringify({ outPath, bindings, unmatched }, null, 2));
+  const outPath = toRelPosix(cwd, absOutPath);
+  emitSuccess({ outPath, bindings, unmatched });
 }
 
 async function main() {
@@ -1758,10 +1699,8 @@ async function main() {
   }
 
   if (!Object.hasOwn(ALLOWED_FLAGS, command)) {
-    console.error(
-      JSON.stringify({
-        error: `Unknown command '${command}'. Run with --help to see available commands.`,
-      }),
+    emitError(
+      `Unknown command '${command}'. Run with --help to see available commands.`,
     );
     process.exit(1);
   }
@@ -1785,7 +1724,21 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+function isDirectExecution() {
+  if (!process.argv[1]) return false;
+  try {
+    return (
+      realpathSync(process.argv[1]) ===
+      realpathSync(fileURLToPath(import.meta.url))
+    );
+  } catch {
+    return path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+  }
+}
+
+if (isDirectExecution()) {
+  main().catch((err) => {
+    emitError(err instanceof Error ? err.message : String(err));
+    process.exit(1);
+  });
+}
