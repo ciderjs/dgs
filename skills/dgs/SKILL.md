@@ -6,7 +6,7 @@ license: MIT
 allowed-tools: "Read, Write, Edit, Bash"
 metadata:
   author: ciderjs/luth
-  version: 0.3.0
+  version: 0.3.1
 ---
 
 # dgs — GAS Library & TypeScript Global Namespace Manager
