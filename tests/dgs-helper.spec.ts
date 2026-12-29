@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
@@ -1555,6 +1556,24 @@ console.log('10 - Tenth\\n2 - Second\\n1 - Initial');
       expect(parsed.scriptId).toBe('timeout_Lib-1');
       expect(parsed.killed).toBe(true);
       expect(typeof parsed.error).toBe('string');
+    });
+
+    it('preserves leading //server/share prefix for Windows UNC paths in normalizeRelPath', async () => {
+      const { normalizeRelPath } = (await import(
+        pathToFileURL(HELPER_PATH).href
+      )) as { normalizeRelPath: (relPath: string) => string };
+      expect(normalizeRelPath('\\\\server\\share\\types\\globals.d.ts')).toBe(
+        '//server/share/types/globals.d.ts',
+      );
+      expect(
+        normalizeRelPath('\\\\server\\share\\sub\\..\\types\\globals.d.ts'),
+      ).toBe('//server/share/types/globals.d.ts');
+      expect(normalizeRelPath('D:\\types\\globals.d.ts')).toBe(
+        'D:/types/globals.d.ts',
+      );
+      expect(normalizeRelPath('.\\server\\appsscript.json')).toBe(
+        'server/appsscript.json',
+      );
     });
   });
 });

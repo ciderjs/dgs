@@ -7,7 +7,7 @@ This document defines the stable CLI flag and JSON output contract for `scripts/
 - **Success (`exitCode = 0`)**: Writes a single JSON object to `stdout` containing `"schemaVersion": 1` and command-specific fields. Writes nothing to `stderr`.
 - **Error (`exitCode = 1`)**: Writes a single JSON object to `stderr` containing `"schemaVersion": 1` and `"error": "<message>"` (plus optional diagnostic fields). Writes nothing to `stdout`.
 - **Help (`-h` / `--help`)**: Writes plain-text usage to `stdout` with `exitCode = 0`. Invoking with no subcommand writes plain-text usage to `stderr` with `exitCode = 1`.
-- **Path normalization**: Relative paths returned in success JSON payloads (such as `appsscript.path`, `appsscript.sourceCandidates`, `appsscript.artifactPaths`, `upsert-manifest` `appsscript`, and `sync-globals` `outPath`) use POSIX `/` separators relative to the effective `--cwd` (or `process.cwd()`). When a target path cannot be expressed relative to `--cwd` (for example, across different Windows drive letters), it falls back to a POSIX-formatted absolute path. For `upsert-manifest` build-output refusal errors, `appsscript`, `canonicalPath`, and `sourceCandidates` are relative to the detected project root.
+- **Path normalization**: Relative paths returned in success JSON payloads (such as `appsscript.path`, `appsscript.sourceCandidates`, `appsscript.artifactPaths`, `upsert-manifest` `appsscript`, and `sync-globals` `outPath`) use POSIX `/` separators relative to the effective `--cwd` (or `process.cwd()`). When a target path cannot be expressed relative to `--cwd` (for example, across different Windows drive letters or UNC network shares), it falls back to a POSIX-formatted absolute path (preserving the leading `//server/share` prefix for UNC paths). For `upsert-manifest` build-output refusal errors, `appsscript`, `canonicalPath`, and `sourceCandidates` are relative to the detected project root.
 
 ## Subcommands
 
@@ -119,5 +119,5 @@ Success payload (`stdout`):
 }
 ```
 
-- `outPath` is a POSIX relative path from the effective `--cwd` regardless of whether `--cwd` was explicitly passed (falling back to a POSIX-formatted absolute path if `--types-dir` is on a different Windows drive).
+- `outPath` is a POSIX relative path from the effective `--cwd` regardless of whether `--cwd` was explicitly passed (falling back to a POSIX-formatted absolute path if `--types-dir` is on a different Windows drive or UNC share).
 - With `--strict`, any unmatched library causes `exitCode = 1`, skips writing `globals.d.ts`, and emits `{ schemaVersion: 1, error, bindings, unmatched }` to `stderr`.

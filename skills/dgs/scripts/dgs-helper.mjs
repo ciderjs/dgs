@@ -11,9 +11,11 @@
  */
 
 import { exec, execFile } from 'node:child_process';
+import { realpathSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
 const execAsync = promisify(exec);
@@ -412,8 +414,11 @@ function toPosixPath(value) {
   return value.replaceAll('\\', '/');
 }
 
-function normalizeRelPath(relPath) {
-  const posix = path.posix.normalize(toPosixPath(relPath)).replace(/\/+$/, '');
+export function normalizeRelPath(relPath) {
+  const rawPosix = toPosixPath(relPath);
+  const isUnc = /^\/\/[^/]/.test(rawPosix);
+  const normalized = path.posix.normalize(rawPosix).replace(/\/+$/, '');
+  const posix = isUnc ? `/${normalized}` : normalized;
   const stripped = posix.replace(/^\.\//, '');
   return stripped === '' ? '.' : stripped;
 }
@@ -1719,7 +1724,21 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  emitError(err instanceof Error ? err.message : String(err));
-  process.exit(1);
-});
+function isDirectExecution() {
+  if (!process.argv[1]) return false;
+  try {
+    return (
+      realpathSync(process.argv[1]) ===
+      realpathSync(fileURLToPath(import.meta.url))
+    );
+  } catch {
+    return path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+  }
+}
+
+if (isDirectExecution()) {
+  main().catch((err) => {
+    emitError(err instanceof Error ? err.message : String(err));
+    process.exit(1);
+  });
+}
