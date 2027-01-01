@@ -1780,6 +1780,74 @@ console.log('10 - Tenth\\n2 - Second\\n1 - Initial');
       );
     });
 
+    it('resolves dangling relative symlinks against the real parent directory when types-dir is a symlink', async (ctx) => {
+      const sharedDir = path.join(tmpDir, 'shared');
+      const sharedTypesDir = path.join(sharedDir, 'types');
+      const projectDir = path.join(tmpDir, 'project');
+      await fs.mkdir(sharedTypesDir, { recursive: true });
+      await fs.mkdir(projectDir, { recursive: true });
+
+      const appsscriptPath = path.join(projectDir, 'appsscript.json');
+      await fs.writeFile(
+        appsscriptPath,
+        JSON.stringify({
+          timeZone: 'Asia/Tokyo',
+          runtimeVersion: 'V8',
+          dependencies: {
+            libraries: [
+              {
+                userSymbol: 'OAuth2',
+                version: '1',
+                libraryId: 'lib_dirlink_1',
+              },
+            ],
+          },
+        }),
+      );
+      await fs.writeFile(
+        path.join(sharedTypesDir, 'oauth2.d.ts'),
+        `declare namespace GoogleAppsScript {\n  namespace Libraries {\n    /** @scriptId lib_dirlink_1 */\n    namespace OAuth2 {}\n  }\n}\n`,
+      );
+
+      const unrelatedFile = path.join(projectDir, 'generated.d.ts');
+      await fs.writeFile(unrelatedFile, '// unrelated file\n', 'utf-8');
+
+      const linkedTypesDir = path.join(projectDir, 'types');
+      const linkedGlobals = path.join(sharedTypesDir, 'globals.d.ts');
+      const sharedTargetGlobals = path.join(sharedDir, 'generated.d.ts');
+      try {
+        await fs.symlink(sharedTypesDir, linkedTypesDir, 'dir');
+        await fs.symlink('../generated.d.ts', linkedGlobals, 'file');
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'EPERM') {
+          ctx.skip();
+          return;
+        }
+        throw err;
+      }
+
+      await execFileAsync(
+        process.execPath,
+        [
+          HELPER_PATH,
+          'sync-globals',
+          '--appsscript',
+          'appsscript.json',
+          '--types-dir',
+          'types',
+        ],
+        { cwd: projectDir },
+      );
+
+      const sharedWritten = await fs.readFile(sharedTargetGlobals, 'utf-8');
+      expect(sharedWritten).toContain(
+        'declare const OAuth2: typeof GoogleAppsScript.Libraries.OAuth2;',
+      );
+      expect(await fs.readFile(unrelatedFile, 'utf-8')).toBe(
+        '// unrelated file\n',
+      );
+    });
+
     it('preserves 0660 permissions under umask 022 in upsert-manifest', async (ctx) => {
       if (process.platform === 'win32') {
         ctx.skip();

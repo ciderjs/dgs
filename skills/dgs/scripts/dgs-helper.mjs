@@ -84,7 +84,8 @@ async function resolveAtomicWriteTarget(targetPath) {
         throw err;
       }
       const linkTarget = await fs.readlink(currentPath);
-      currentPath = path.resolve(path.dirname(currentPath), linkTarget);
+      const realParent = await fs.realpath(path.dirname(currentPath));
+      currentPath = path.resolve(realParent, linkTarget);
     }
   }
 
