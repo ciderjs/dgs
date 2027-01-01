@@ -1668,7 +1668,7 @@ console.log('10 - Tenth\\n2 - Second\\n1 - Initial');
       expect(typeEntries.filter((f) => f.endsWith('.tmp'))).toEqual([]);
     });
 
-    it('preserves symlinks and updates the symlink target atomically in upsert-manifest', async () => {
+    it('preserves symlinks and updates the symlink target atomically in upsert-manifest', async (ctx) => {
       const targetDir = path.join(tmpDir, 'shared');
       const linkDir = path.join(tmpDir, 'app');
       await fs.mkdir(targetDir, { recursive: true });
@@ -1684,11 +1684,10 @@ console.log('10 - Tenth\\n2 - Second\\n1 - Initial');
       }
 
       try {
-        await fs.symlink(realManifest, linkedManifest);
+        await fs.symlink(realManifest, linkedManifest, 'file');
       } catch (err) {
-        const code =
-          err && typeof err === 'object' && 'code' in err ? err.code : null;
-        if (process.platform === 'win32' && code === 'EPERM') {
+        if ((err as NodeJS.ErrnoException).code === 'EPERM') {
+          ctx.skip();
           return;
         }
         throw err;
@@ -1725,6 +1724,99 @@ console.log('10 - Tenth\\n2 - Second\\n1 - Initial');
         const targetStat = await fs.stat(realManifest);
         expect(targetStat.mode & 0o777).toBe(0o600);
       }
+    });
+
+    it('writes to the target of a dangling symlink in sync-globals without replacing the symlink', async (ctx) => {
+      const typesDir = path.join(tmpDir, 'types');
+      await fs.mkdir(typesDir, { recursive: true });
+      const appsscriptPath = path.join(tmpDir, 'appsscript.json');
+      await fs.writeFile(
+        appsscriptPath,
+        JSON.stringify({
+          timeZone: 'Asia/Tokyo',
+          runtimeVersion: 'V8',
+          dependencies: {
+            libraries: [
+              { userSymbol: 'OAuth2', version: '1', libraryId: 'lib_dangle_1' },
+            ],
+          },
+        }),
+      );
+      await fs.writeFile(
+        path.join(typesDir, 'oauth2.d.ts'),
+        `declare namespace GoogleAppsScript {\n  namespace Libraries {\n    /** @scriptId lib_dangle_1 */\n    namespace OAuth2 {}\n  }\n}\n`,
+      );
+
+      const linkedGlobals = path.join(typesDir, 'globals.d.ts');
+      const targetGlobals = path.join(tmpDir, 'generated.d.ts');
+      try {
+        await fs.symlink('../generated.d.ts', linkedGlobals, 'file');
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'EPERM') {
+          ctx.skip();
+          return;
+        }
+        throw err;
+      }
+
+      await execFileAsync(
+        process.execPath,
+        [
+          HELPER_PATH,
+          'sync-globals',
+          '--appsscript',
+          appsscriptPath,
+          '--types-dir',
+          typesDir,
+        ],
+        { cwd: tmpDir },
+      );
+
+      const linkStat = await fs.lstat(linkedGlobals);
+      expect(linkStat.isSymbolicLink()).toBe(true);
+      const written = await fs.readFile(targetGlobals, 'utf-8');
+      expect(written).toContain(
+        'declare const OAuth2: typeof GoogleAppsScript.Libraries.OAuth2;',
+      );
+    });
+
+    it('preserves 0660 permissions under umask 022 in upsert-manifest', async (ctx) => {
+      if (process.platform === 'win32') {
+        ctx.skip();
+        return;
+      }
+
+      const appsscriptPath = path.join(tmpDir, 'appsscript.json');
+      await fs.writeFile(
+        appsscriptPath,
+        JSON.stringify({ timeZone: 'Asia/Tokyo', runtimeVersion: 'V8' }),
+      );
+      await fs.chmod(appsscriptPath, 0o660);
+
+      const prevUmask = process.umask(0o022);
+      try {
+        await execFileAsync(
+          process.execPath,
+          [
+            HELPER_PATH,
+            'upsert-manifest',
+            '--appsscript',
+            appsscriptPath,
+            '--symbol',
+            'OAuth2',
+            '--id',
+            'lib_mode_660',
+            '--version',
+            '1',
+          ],
+          { cwd: tmpDir },
+        );
+      } finally {
+        process.umask(prevUmask);
+      }
+
+      const stat = await fs.stat(appsscriptPath);
+      expect(stat.mode & 0o777).toBe(0o660);
     });
   });
 });

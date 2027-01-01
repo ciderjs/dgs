@@ -54,25 +54,50 @@ async function exists(targetPath) {
 }
 
 const ATOMIC_RENAME_RETRY_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
+const MAX_SYMLINK_DEPTH = 40;
 
-async function writeFileAtomic(targetPath, content) {
-  let resolvedPath = targetPath;
-  let existingMode;
-  try {
-    const lstat = await fs.lstat(targetPath);
-    if (lstat.isSymbolicLink()) {
-      resolvedPath = await fs.realpath(targetPath);
-      const targetStat = await fs.stat(resolvedPath);
-      existingMode = targetStat.mode & 0o777;
-    } else {
-      existingMode = lstat.mode & 0o777;
-    }
-  } catch (err) {
-    const code = err && typeof err === 'object' ? err.code : null;
-    if (code !== 'ENOENT') {
+async function resolveAtomicWriteTarget(targetPath) {
+  let currentPath = targetPath;
+  for (let depth = 0; depth < MAX_SYMLINK_DEPTH; depth += 1) {
+    let lstat;
+    try {
+      lstat = await fs.lstat(currentPath);
+    } catch (err) {
+      const code = err && typeof err === 'object' ? err.code : null;
+      if (code === 'ENOENT') {
+        return { resolvedPath: currentPath, existingMode: undefined };
+      }
       throw err;
     }
+
+    if (!lstat.isSymbolicLink()) {
+      return { resolvedPath: currentPath, existingMode: lstat.mode & 0o777 };
+    }
+
+    try {
+      const resolvedPath = await fs.realpath(currentPath);
+      const targetStat = await fs.stat(resolvedPath);
+      return { resolvedPath, existingMode: targetStat.mode & 0o777 };
+    } catch (err) {
+      const code = err && typeof err === 'object' ? err.code : null;
+      if (code !== 'ENOENT') {
+        throw err;
+      }
+      const linkTarget = await fs.readlink(currentPath);
+      currentPath = path.resolve(path.dirname(currentPath), linkTarget);
+    }
   }
+
+  const loopErr = new Error(
+    `Too many levels of symbolic links while resolving '${targetPath}'.`,
+  );
+  loopErr.code = 'ELOOP';
+  throw loopErr;
+}
+
+async function writeFileAtomic(targetPath, content) {
+  const { resolvedPath, existingMode } =
+    await resolveAtomicWriteTarget(targetPath);
 
   const dir = path.dirname(resolvedPath);
   const base = path.basename(resolvedPath);
@@ -84,6 +109,9 @@ async function writeFileAtomic(targetPath, content) {
         ? { encoding: 'utf-8', mode: existingMode }
         : 'utf-8';
     await fs.writeFile(tmpPath, content, writeOptions);
+    if (existingMode !== undefined && process.platform !== 'win32') {
+      await fs.chmod(tmpPath, existingMode);
+    }
     let lastErr;
     for (let attempt = 0; attempt < 4; attempt += 1) {
       try {
