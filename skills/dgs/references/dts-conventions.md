@@ -6,6 +6,7 @@ Follow these rules whenever creating or updating a GAS library type definition f
 
 In TypeScript, **any** top-level `import` or `export` (including `import type`) converts a `.d.ts` file into an ES module and **disables** global ambient namespace registration.
 
+- **One file per library**: Create one `.d.ts` file per GAS library under `types/dgs/` (for example, `types/dgs/oauth2.d.ts`, `types/dgs/parser.d.ts`). Do not combine multiple libraries into a single `.d.ts` file so `dgs-helper.mjs sync-globals` can map each `@scriptId` cleanly to its source file.
 - **DO**: Write `declare namespace GoogleAppsScript { namespace Libraries { namespace <CanonicalName> { ... } } }` at top level.
 - **DO NOT**: Write `export interface ...` or `import ...` at top level.
 - **DO NOT**: Put `declare const <userSymbol>` inside the library definition file—that belongs exclusively in `globals.d.ts` (generated from `appsscript.json`).

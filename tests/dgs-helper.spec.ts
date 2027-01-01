@@ -1575,5 +1575,97 @@ console.log('10 - Tenth\\n2 - Second\\n1 - Initial');
         'server/appsscript.json',
       );
     });
+
+    it('parses version lines with empty descriptions in clasp versions output', async () => {
+      const claspPkgDir = path.join(tmpDir, 'node_modules', '@google', 'clasp');
+      await fs.mkdir(claspPkgDir, { recursive: true });
+      await fs.writeFile(
+        path.join(claspPkgDir, 'package.json'),
+        JSON.stringify({
+          name: '@google/clasp',
+          bin: { clasp: './cli.mjs' },
+        }),
+      );
+      await fs.writeFile(
+        path.join(claspPkgDir, 'cli.mjs'),
+        `console.log('~ 3 Versions ~\\n1 - \\n2 -\\n3 - Stable release');\n`,
+      );
+
+      const { stdout } = await execFileAsync(
+        process.execPath,
+        [HELPER_PATH, 'versions', 'emptyDesc_Lib-1'],
+        { cwd: tmpDir },
+      );
+      const parsed = JSON.parse(stdout);
+      expect(parsed).toEqual({
+        schemaVersion: 1,
+        scriptId: 'emptyDesc_Lib-1',
+        hasDeployedVersions: true,
+        latest: { version: '3', description: 'Stable release' },
+        versions: [
+          { version: '1', description: '' },
+          { version: '2', description: '' },
+          { version: '3', description: 'Stable release' },
+        ],
+      });
+    });
+
+    it('handles --no-dev consistently on newly added library entries and leaves no temp files', async () => {
+      const appsscriptPath = path.join(tmpDir, 'appsscript.json');
+      const typesDir = path.join(tmpDir, 'types', 'dgs');
+      await fs.writeFile(
+        appsscriptPath,
+        JSON.stringify({ timeZone: 'Asia/Tokyo', runtimeVersion: 'V8' }),
+      );
+      await fs.mkdir(typesDir, { recursive: true });
+      await fs.writeFile(
+        path.join(typesDir, 'oauth2.d.ts'),
+        `declare namespace GoogleAppsScript {\n  namespace Libraries {\n    /** @scriptId lib_nodev_1 */\n    namespace OAuth2 {}\n  }\n}\n`,
+      );
+
+      const { stdout: upsertOut } = await execFileAsync(
+        process.execPath,
+        [
+          HELPER_PATH,
+          'upsert-manifest',
+          '--appsscript',
+          appsscriptPath,
+          '--symbol',
+          'OAuth2',
+          '--id',
+          'lib_nodev_1',
+          '--version',
+          '1',
+          '--no-dev',
+        ],
+        { cwd: tmpDir },
+      );
+      const upsertResult = JSON.parse(upsertOut);
+      expect(upsertResult.action).toBe('added');
+      expect(upsertResult.entry).toEqual({
+        userSymbol: 'OAuth2',
+        version: '1',
+        libraryId: 'lib_nodev_1',
+      });
+      expect('developmentMode' in upsertResult.entry).toBe(false);
+
+      await execFileAsync(
+        process.execPath,
+        [
+          HELPER_PATH,
+          'sync-globals',
+          '--appsscript',
+          appsscriptPath,
+          '--types-dir',
+          typesDir,
+        ],
+        { cwd: tmpDir },
+      );
+
+      const rootEntries = await fs.readdir(tmpDir);
+      const typeEntries = await fs.readdir(typesDir);
+      expect(rootEntries.filter((f) => f.endsWith('.tmp'))).toEqual([]);
+      expect(typeEntries.filter((f) => f.endsWith('.tmp'))).toEqual([]);
+    });
   });
 });
