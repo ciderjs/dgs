@@ -1575,5 +1575,316 @@ console.log('10 - Tenth\\n2 - Second\\n1 - Initial');
         'server/appsscript.json',
       );
     });
+
+    it('parses version lines with empty descriptions in clasp versions output', async () => {
+      const claspPkgDir = path.join(tmpDir, 'node_modules', '@google', 'clasp');
+      await fs.mkdir(claspPkgDir, { recursive: true });
+      await fs.writeFile(
+        path.join(claspPkgDir, 'package.json'),
+        JSON.stringify({
+          name: '@google/clasp',
+          bin: { clasp: './cli.mjs' },
+        }),
+      );
+      await fs.writeFile(
+        path.join(claspPkgDir, 'cli.mjs'),
+        `console.log('~ 3 Versions ~\\n1 - \\n2 -\\n3 - Stable release');\n`,
+      );
+
+      const { stdout } = await execFileAsync(
+        process.execPath,
+        [HELPER_PATH, 'versions', 'emptyDesc_Lib-1'],
+        { cwd: tmpDir },
+      );
+      const parsed = JSON.parse(stdout);
+      expect(parsed).toEqual({
+        schemaVersion: 1,
+        scriptId: 'emptyDesc_Lib-1',
+        hasDeployedVersions: true,
+        latest: { version: '3', description: 'Stable release' },
+        versions: [
+          { version: '1', description: '' },
+          { version: '2', description: '' },
+          { version: '3', description: 'Stable release' },
+        ],
+      });
+    });
+
+    it('handles --no-dev consistently on newly added library entries and leaves no temp files', async () => {
+      const appsscriptPath = path.join(tmpDir, 'appsscript.json');
+      const typesDir = path.join(tmpDir, 'types', 'dgs');
+      await fs.writeFile(
+        appsscriptPath,
+        JSON.stringify({ timeZone: 'Asia/Tokyo', runtimeVersion: 'V8' }),
+      );
+      await fs.mkdir(typesDir, { recursive: true });
+      await fs.writeFile(
+        path.join(typesDir, 'oauth2.d.ts'),
+        `declare namespace GoogleAppsScript {\n  namespace Libraries {\n    /** @scriptId lib_nodev_1 */\n    namespace OAuth2 {}\n  }\n}\n`,
+      );
+
+      const { stdout: upsertOut } = await execFileAsync(
+        process.execPath,
+        [
+          HELPER_PATH,
+          'upsert-manifest',
+          '--appsscript',
+          appsscriptPath,
+          '--symbol',
+          'OAuth2',
+          '--id',
+          'lib_nodev_1',
+          '--version',
+          '1',
+          '--no-dev',
+        ],
+        { cwd: tmpDir },
+      );
+      const upsertResult = JSON.parse(upsertOut);
+      expect(upsertResult.action).toBe('added');
+      expect(upsertResult.entry).toEqual({
+        userSymbol: 'OAuth2',
+        version: '1',
+        libraryId: 'lib_nodev_1',
+      });
+      expect('developmentMode' in upsertResult.entry).toBe(false);
+
+      await execFileAsync(
+        process.execPath,
+        [
+          HELPER_PATH,
+          'sync-globals',
+          '--appsscript',
+          appsscriptPath,
+          '--types-dir',
+          typesDir,
+        ],
+        { cwd: tmpDir },
+      );
+
+      const rootEntries = await fs.readdir(tmpDir);
+      const typeEntries = await fs.readdir(typesDir);
+      expect(rootEntries.filter((f) => f.endsWith('.tmp'))).toEqual([]);
+      expect(typeEntries.filter((f) => f.endsWith('.tmp'))).toEqual([]);
+    });
+
+    it('preserves symlinks and updates the symlink target atomically in upsert-manifest', async (ctx) => {
+      const targetDir = path.join(tmpDir, 'shared');
+      const linkDir = path.join(tmpDir, 'app');
+      await fs.mkdir(targetDir, { recursive: true });
+      await fs.mkdir(linkDir, { recursive: true });
+      const realManifest = path.join(targetDir, 'appsscript.json');
+      const linkedManifest = path.join(linkDir, 'appsscript.json');
+      await fs.writeFile(
+        realManifest,
+        JSON.stringify({ timeZone: 'Asia/Tokyo', runtimeVersion: 'V8' }),
+      );
+      if (process.platform !== 'win32') {
+        await fs.chmod(realManifest, 0o600);
+      }
+
+      try {
+        await fs.symlink(realManifest, linkedManifest, 'file');
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'EPERM') {
+          ctx.skip();
+          return;
+        }
+        throw err;
+      }
+
+      await execFileAsync(
+        process.execPath,
+        [
+          HELPER_PATH,
+          'upsert-manifest',
+          '--appsscript',
+          linkedManifest,
+          '--symbol',
+          'OAuth2',
+          '--id',
+          'lib_symlink_1',
+          '--version',
+          '1',
+        ],
+        { cwd: tmpDir },
+      );
+
+      const linkStat = await fs.lstat(linkedManifest);
+      expect(linkStat.isSymbolicLink()).toBe(true);
+      const updated = JSON.parse(await fs.readFile(realManifest, 'utf-8'));
+      expect(updated.dependencies.libraries).toEqual([
+        {
+          userSymbol: 'OAuth2',
+          version: '1',
+          libraryId: 'lib_symlink_1',
+        },
+      ]);
+      if (process.platform !== 'win32') {
+        const targetStat = await fs.stat(realManifest);
+        expect(targetStat.mode & 0o777).toBe(0o600);
+      }
+    });
+
+    it('writes to the target of a dangling symlink in sync-globals without replacing the symlink', async (ctx) => {
+      const typesDir = path.join(tmpDir, 'types');
+      await fs.mkdir(typesDir, { recursive: true });
+      const appsscriptPath = path.join(tmpDir, 'appsscript.json');
+      await fs.writeFile(
+        appsscriptPath,
+        JSON.stringify({
+          timeZone: 'Asia/Tokyo',
+          runtimeVersion: 'V8',
+          dependencies: {
+            libraries: [
+              { userSymbol: 'OAuth2', version: '1', libraryId: 'lib_dangle_1' },
+            ],
+          },
+        }),
+      );
+      await fs.writeFile(
+        path.join(typesDir, 'oauth2.d.ts'),
+        `declare namespace GoogleAppsScript {\n  namespace Libraries {\n    /** @scriptId lib_dangle_1 */\n    namespace OAuth2 {}\n  }\n}\n`,
+      );
+
+      const linkedGlobals = path.join(typesDir, 'globals.d.ts');
+      const targetGlobals = path.join(tmpDir, 'generated.d.ts');
+      try {
+        await fs.symlink('../generated.d.ts', linkedGlobals, 'file');
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'EPERM') {
+          ctx.skip();
+          return;
+        }
+        throw err;
+      }
+
+      await execFileAsync(
+        process.execPath,
+        [
+          HELPER_PATH,
+          'sync-globals',
+          '--appsscript',
+          appsscriptPath,
+          '--types-dir',
+          typesDir,
+        ],
+        { cwd: tmpDir },
+      );
+
+      const linkStat = await fs.lstat(linkedGlobals);
+      expect(linkStat.isSymbolicLink()).toBe(true);
+      const written = await fs.readFile(targetGlobals, 'utf-8');
+      expect(written).toContain(
+        'declare const OAuth2: typeof GoogleAppsScript.Libraries.OAuth2;',
+      );
+    });
+
+    it('resolves dangling relative symlinks against the real parent directory when types-dir is a symlink', async (ctx) => {
+      const sharedDir = path.join(tmpDir, 'shared');
+      const sharedTypesDir = path.join(sharedDir, 'types');
+      const projectDir = path.join(tmpDir, 'project');
+      await fs.mkdir(sharedTypesDir, { recursive: true });
+      await fs.mkdir(projectDir, { recursive: true });
+
+      const appsscriptPath = path.join(projectDir, 'appsscript.json');
+      await fs.writeFile(
+        appsscriptPath,
+        JSON.stringify({
+          timeZone: 'Asia/Tokyo',
+          runtimeVersion: 'V8',
+          dependencies: {
+            libraries: [
+              {
+                userSymbol: 'OAuth2',
+                version: '1',
+                libraryId: 'lib_dirlink_1',
+              },
+            ],
+          },
+        }),
+      );
+      await fs.writeFile(
+        path.join(sharedTypesDir, 'oauth2.d.ts'),
+        `declare namespace GoogleAppsScript {\n  namespace Libraries {\n    /** @scriptId lib_dirlink_1 */\n    namespace OAuth2 {}\n  }\n}\n`,
+      );
+
+      const unrelatedFile = path.join(projectDir, 'generated.d.ts');
+      await fs.writeFile(unrelatedFile, '// unrelated file\n', 'utf-8');
+
+      const linkedTypesDir = path.join(projectDir, 'types');
+      const linkedGlobals = path.join(sharedTypesDir, 'globals.d.ts');
+      const sharedTargetGlobals = path.join(sharedDir, 'generated.d.ts');
+      try {
+        await fs.symlink(sharedTypesDir, linkedTypesDir, 'dir');
+        await fs.symlink('../generated.d.ts', linkedGlobals, 'file');
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'EPERM') {
+          ctx.skip();
+          return;
+        }
+        throw err;
+      }
+
+      await execFileAsync(
+        process.execPath,
+        [
+          HELPER_PATH,
+          'sync-globals',
+          '--appsscript',
+          'appsscript.json',
+          '--types-dir',
+          'types',
+        ],
+        { cwd: projectDir },
+      );
+
+      const sharedWritten = await fs.readFile(sharedTargetGlobals, 'utf-8');
+      expect(sharedWritten).toContain(
+        'declare const OAuth2: typeof GoogleAppsScript.Libraries.OAuth2;',
+      );
+      expect(await fs.readFile(unrelatedFile, 'utf-8')).toBe(
+        '// unrelated file\n',
+      );
+    });
+
+    it('preserves 0660 permissions under umask 022 in upsert-manifest', async (ctx) => {
+      if (process.platform === 'win32') {
+        ctx.skip();
+        return;
+      }
+
+      const appsscriptPath = path.join(tmpDir, 'appsscript.json');
+      await fs.writeFile(
+        appsscriptPath,
+        JSON.stringify({ timeZone: 'Asia/Tokyo', runtimeVersion: 'V8' }),
+      );
+      await fs.chmod(appsscriptPath, 0o660);
+
+      const prevUmask = process.umask(0o022);
+      try {
+        await execFileAsync(
+          process.execPath,
+          [
+            HELPER_PATH,
+            'upsert-manifest',
+            '--appsscript',
+            appsscriptPath,
+            '--symbol',
+            'OAuth2',
+            '--id',
+            'lib_mode_660',
+            '--version',
+            '1',
+          ],
+          { cwd: tmpDir },
+        );
+      } finally {
+        process.umask(prevUmask);
+      }
+
+      const stat = await fs.stat(appsscriptPath);
+      expect(stat.mode & 0o777).toBe(0o660);
+    });
   });
 });

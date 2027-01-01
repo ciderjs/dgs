@@ -11,6 +11,7 @@
  */
 
 import { exec, execFile } from 'node:child_process';
+import crypto from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -49,6 +50,91 @@ async function exists(targetPath) {
     return true;
   } catch {
     return false;
+  }
+}
+
+const ATOMIC_RENAME_RETRY_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
+const MAX_SYMLINK_DEPTH = 40;
+
+async function resolveAtomicWriteTarget(targetPath) {
+  let currentPath = targetPath;
+  for (let depth = 0; depth < MAX_SYMLINK_DEPTH; depth += 1) {
+    let lstat;
+    try {
+      lstat = await fs.lstat(currentPath);
+    } catch (err) {
+      const code = err && typeof err === 'object' ? err.code : null;
+      if (code === 'ENOENT') {
+        return { resolvedPath: currentPath, existingMode: undefined };
+      }
+      throw err;
+    }
+
+    if (!lstat.isSymbolicLink()) {
+      return { resolvedPath: currentPath, existingMode: lstat.mode & 0o777 };
+    }
+
+    try {
+      const resolvedPath = await fs.realpath(currentPath);
+      const targetStat = await fs.stat(resolvedPath);
+      return { resolvedPath, existingMode: targetStat.mode & 0o777 };
+    } catch (err) {
+      const code = err && typeof err === 'object' ? err.code : null;
+      if (code !== 'ENOENT') {
+        throw err;
+      }
+      const linkTarget = await fs.readlink(currentPath);
+      const realParent = await fs.realpath(path.dirname(currentPath));
+      currentPath = path.resolve(realParent, linkTarget);
+    }
+  }
+
+  const loopErr = new Error(
+    `Too many levels of symbolic links while resolving '${targetPath}'.`,
+  );
+  loopErr.code = 'ELOOP';
+  throw loopErr;
+}
+
+async function writeFileAtomic(targetPath, content) {
+  const { resolvedPath, existingMode } =
+    await resolveAtomicWriteTarget(targetPath);
+
+  const dir = path.dirname(resolvedPath);
+  const base = path.basename(resolvedPath);
+  const suffix = crypto.randomBytes(6).toString('hex');
+  const tmpPath = path.join(dir, `.${base}.${process.pid}.${suffix}.tmp`);
+  try {
+    const writeOptions =
+      existingMode !== undefined
+        ? { encoding: 'utf-8', mode: existingMode }
+        : 'utf-8';
+    await fs.writeFile(tmpPath, content, writeOptions);
+    if (existingMode !== undefined && process.platform !== 'win32') {
+      await fs.chmod(tmpPath, existingMode);
+    }
+    let lastErr;
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      try {
+        await fs.rename(tmpPath, resolvedPath);
+        return;
+      } catch (err) {
+        lastErr = err;
+        const code = err && typeof err === 'object' ? err.code : null;
+        if (!ATOMIC_RENAME_RETRY_CODES.has(code) || attempt === 3) {
+          throw err;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 50 * (attempt + 1)));
+      }
+    }
+    throw lastErr;
+  } catch (err) {
+    try {
+      await fs.rm(tmpPath, { force: true });
+    } catch {
+      // Ignore cleanup errors so the original write/rename failure is preserved.
+    }
+    throw err;
   }
 }
 
@@ -1327,15 +1413,15 @@ async function cmdVersions(scriptId, flags, cwd) {
       'utf-8',
     );
     const { stdout } = await runClaspVersions(tmpClaspPath, cwd, timeoutMs);
-    const lines = stdout.match(/\d+\s+-\s+.+/g) ?? [];
-    const versions = lines
-      .map((line) => {
-        const idx = line.indexOf(' - ');
-        return {
-          version: line.slice(0, idx).trim(),
-          description: line.slice(idx + 3).trim(),
-        };
-      })
+    const versions = stdout
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .map((line) => line.match(/^(\d+)\s+-\s*(.*)$/))
+      .filter((match) => match !== null)
+      .map((match) => ({
+        version: match[1],
+        description: match[2].trim(),
+      }))
       .sort((a, b) => Number(a.version) - Number(b.version));
 
     const latest = versions.at(-1) ?? null;
@@ -1494,22 +1580,26 @@ async function cmdUpsertManifest(flags, cwd) {
       version,
       libraryId: id,
     };
-    if (enableDev) {
-      entry.developmentMode = true;
-    } else if (disableDev) {
-      delete entry.developmentMode;
-    }
-    nextLibs[idx] = entry;
     action = 'updated';
   } else {
     entry = {
       userSymbol: symbol,
       version,
       libraryId: id,
-      ...(enableDev ? { developmentMode: true } : {}),
     };
-    nextLibs.push(entry);
     action = 'added';
+  }
+
+  if (enableDev) {
+    entry.developmentMode = true;
+  } else if (disableDev) {
+    delete entry.developmentMode;
+  }
+
+  if (idx >= 0) {
+    nextLibs[idx] = entry;
+  } else {
+    nextLibs.push(entry);
   }
 
   const duplicate = findDuplicateUserSymbol(nextLibs);
@@ -1522,11 +1612,7 @@ async function cmdUpsertManifest(flags, cwd) {
   }
 
   config.dependencies.libraries = nextLibs;
-  await fs.writeFile(
-    absAppsscript,
-    `${JSON.stringify(config, null, 2)}\n`,
-    'utf-8',
-  );
+  await writeFileAtomic(absAppsscript, `${JSON.stringify(config, null, 2)}\n`);
   emitSuccess({
     action,
     appsscript: toRelPosix(cwd, absAppsscript),
@@ -1675,7 +1761,7 @@ async function cmdSyncGlobals(flags, cwd) {
 
   await fs.mkdir(absTypesDir, { recursive: true });
   const absOutPath = path.join(absTypesDir, 'globals.d.ts');
-  await fs.writeFile(absOutPath, lines.join('\n'), 'utf-8');
+  await writeFileAtomic(absOutPath, lines.join('\n'));
 
   const outPath = toRelPosix(cwd, absOutPath);
   emitSuccess({ outPath, bindings, unmatched });

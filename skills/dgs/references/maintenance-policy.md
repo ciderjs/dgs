@@ -38,3 +38,14 @@ GAS libraries tend to change infrequently, so upstream verification is intention
 
 - Bundled `.d.ts` files track the verified baseline documented in `upstreamVersion`, while users are free to select any numbered version returned by `dgs-helper.mjs versions <scriptId>` (defaulting to `latest` when unspecified).
 - If a user pins an older or newer upstream version whose API differs from the bundled `.d.ts`, adjust the project's local `<typesDir>/<id>.d.ts` accordingly and verify with `tsc --noEmit`.
+
+## Versioning & SemVer Compatibility Policy (v1.x)
+
+Starting with `v1.0.0`, `ciderjs/dgs` follows Semantic Versioning for its machine-readable contracts:
+
+- **Major (`X.0.0`)**: Breaking changes to machine-readable contracts:
+  - Removing or renaming `scripts/dgs-helper.mjs` subcommands or CLI flags, removing or changing the type of existing JSON output fields, or bumping `schemaVersion`
+  - Bumping `references/known-libraries.json` `schemaVersion` or removing/changing existing required fields
+  - Incompatible changes to the 2-layer `.d.ts` architecture (`GoogleAppsScript.Libraries.<CanonicalName>` + `globals.d.ts`)
+- **Minor (`1.X.0`)**: Backward-compatible additions, including new `dgs-helper.mjs` subcommands, optional flags, or optional JSON fields; newly bundled library `.d.ts` files or newly added upstream methods; and workflow expansions in `SKILL.md`
+- **Patch (`1.0.X`)**: Bug fixes in `dgs-helper.mjs`, accuracy fixes in bundled `.d.ts` files to match upstream GAS runtime behavior, and wording or guardrail improvements in `SKILL.md` and reference docs

@@ -6,7 +6,7 @@ license: MIT
 allowed-tools: "Read, Write, Edit, Bash"
 metadata:
   author: ciderjs/luth
-  version: 0.3.1
+  version: 1.0.0
 ---
 
 # dgs — GAS Library & TypeScript Global Namespace Manager
@@ -21,6 +21,7 @@ Manage external Google Apps Script (GAS) libraries in `appsscript.json` and wire
    - **Layer 1 (`types/dgs/<id>.d.ts`)**: Pure ambient definition under `declare namespace GoogleAppsScript.Libraries.<CanonicalName>`. **Zero** top-level `import` or `export` statements.
    - **Layer 2 (`types/dgs/globals.d.ts`)**: Auto-generated from `appsscript.json` `dependencies.libraries` via `scripts/dgs-helper.mjs sync-globals`, binding each configured `userSymbol` to its `GoogleAppsScript.Libraries.<CanonicalName>`.
 4. **Always verify with TypeScript**: End every installation or generation by running `npx tsc --noEmit` (or the project's typecheck script) to confirm zero errors.
+5. **Do not touch `oauthScopes` unprompted**: Never add, remove, or modify `oauthScopes` in `appsscript.json` unless the user explicitly asks or approves it; let Google Apps Script manage scopes automatically by default.
 
 ## Workflow
 
@@ -41,7 +42,7 @@ This reports:
 - `.claspignore` presence
 - `warnings` (for example, when only build output manifests exist or multiple source candidates are detected)
 
-Never edit a manifest listed in `appsscript.artifactPaths` (such as `dist/appsscript.json`). If `appsscript.path` is `null` or `warnings` lists multiple source candidates, locate or confirm the canonical manifest in a source directory (e.g., `server/`, `src/`, or `public/`) before proceeding.
+Never edit a manifest listed in `appsscript.artifactPaths` (such as `dist/appsscript.json`). If `appsscript.path` is `null` or `warnings` lists multiple source candidates, locate or confirm the canonical manifest in a source directory (e.g., `server/`, `src/`, or `public/`) before proceeding. Note that `inspect` only scans inside the project root, so if `.clasp.json` points `rootDir` outside the project (e.g., `../gas` or `../gas/dist`), locate and specify the canonical source `appsscript.json` path explicitly (never a build-output copy such as `../gas/dist/appsscript.json`, which `upsert-manifest` refuses by default).
 
 Consult `references/tsconfig-patterns.md` to pick the right target directory for `.d.ts` files (always inside the **server-side GAS** TypeScript scope—never inside a browser-only frontend `tsconfig`).
 
