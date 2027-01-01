@@ -56,16 +56,38 @@ async function exists(targetPath) {
 const ATOMIC_RENAME_RETRY_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
 
 async function writeFileAtomic(targetPath, content) {
-  const dir = path.dirname(targetPath);
-  const base = path.basename(targetPath);
+  let resolvedPath = targetPath;
+  let existingMode;
+  try {
+    const lstat = await fs.lstat(targetPath);
+    if (lstat.isSymbolicLink()) {
+      resolvedPath = await fs.realpath(targetPath);
+      const targetStat = await fs.stat(resolvedPath);
+      existingMode = targetStat.mode & 0o777;
+    } else {
+      existingMode = lstat.mode & 0o777;
+    }
+  } catch (err) {
+    const code = err && typeof err === 'object' ? err.code : null;
+    if (code !== 'ENOENT') {
+      throw err;
+    }
+  }
+
+  const dir = path.dirname(resolvedPath);
+  const base = path.basename(resolvedPath);
   const suffix = crypto.randomBytes(6).toString('hex');
   const tmpPath = path.join(dir, `.${base}.${process.pid}.${suffix}.tmp`);
   try {
-    await fs.writeFile(tmpPath, content, 'utf-8');
+    const writeOptions =
+      existingMode !== undefined
+        ? { encoding: 'utf-8', mode: existingMode }
+        : 'utf-8';
+    await fs.writeFile(tmpPath, content, writeOptions);
     let lastErr;
     for (let attempt = 0; attempt < 4; attempt += 1) {
       try {
-        await fs.rename(tmpPath, targetPath);
+        await fs.rename(tmpPath, resolvedPath);
         return;
       } catch (err) {
         lastErr = err;

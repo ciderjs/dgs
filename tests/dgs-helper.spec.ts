@@ -1667,5 +1667,64 @@ console.log('10 - Tenth\\n2 - Second\\n1 - Initial');
       expect(rootEntries.filter((f) => f.endsWith('.tmp'))).toEqual([]);
       expect(typeEntries.filter((f) => f.endsWith('.tmp'))).toEqual([]);
     });
+
+    it('preserves symlinks and updates the symlink target atomically in upsert-manifest', async () => {
+      const targetDir = path.join(tmpDir, 'shared');
+      const linkDir = path.join(tmpDir, 'app');
+      await fs.mkdir(targetDir, { recursive: true });
+      await fs.mkdir(linkDir, { recursive: true });
+      const realManifest = path.join(targetDir, 'appsscript.json');
+      const linkedManifest = path.join(linkDir, 'appsscript.json');
+      await fs.writeFile(
+        realManifest,
+        JSON.stringify({ timeZone: 'Asia/Tokyo', runtimeVersion: 'V8' }),
+      );
+      if (process.platform !== 'win32') {
+        await fs.chmod(realManifest, 0o600);
+      }
+
+      try {
+        await fs.symlink(realManifest, linkedManifest);
+      } catch (err) {
+        const code =
+          err && typeof err === 'object' && 'code' in err ? err.code : null;
+        if (process.platform === 'win32' && code === 'EPERM') {
+          return;
+        }
+        throw err;
+      }
+
+      await execFileAsync(
+        process.execPath,
+        [
+          HELPER_PATH,
+          'upsert-manifest',
+          '--appsscript',
+          linkedManifest,
+          '--symbol',
+          'OAuth2',
+          '--id',
+          'lib_symlink_1',
+          '--version',
+          '1',
+        ],
+        { cwd: tmpDir },
+      );
+
+      const linkStat = await fs.lstat(linkedManifest);
+      expect(linkStat.isSymbolicLink()).toBe(true);
+      const updated = JSON.parse(await fs.readFile(realManifest, 'utf-8'));
+      expect(updated.dependencies.libraries).toEqual([
+        {
+          userSymbol: 'OAuth2',
+          version: '1',
+          libraryId: 'lib_symlink_1',
+        },
+      ]);
+      if (process.platform !== 'win32') {
+        const targetStat = await fs.stat(realManifest);
+        expect(targetStat.mode & 0o777).toBe(0o600);
+      }
+    });
   });
 });

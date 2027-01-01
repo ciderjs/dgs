@@ -1,3 +1,6 @@
+overrides:
+  katex: '>=0.18.2'
+
 minimumReleaseAgeExclude:
   - '@biomejs/biome@2.6.12'
   - '@biomejs/cli-android-arm64@2.6.12'
